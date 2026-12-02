@@ -34,4 +34,5 @@ coverage
 
 target/
 /.phitk-test
+/src-tauri/runtime-dlls/*.dll
 /target-release-test
