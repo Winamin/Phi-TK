@@ -68,6 +68,15 @@ function findFile(directory, name) {
   return entry ? path.join(directory, entry) : null;
 }
 
+function rustcSysrootBin() {
+  try {
+    const sysroot = execFileSync('rustc', ['--print', 'sysroot'], { encoding: 'utf8', windowsHide: true }).trim();
+    return path.join(sysroot, 'bin');
+  } catch {
+    return null;
+  }
+}
+
 function executablePath() {
   if (process.env.PHITK_BUNDLE_EXE) return path.resolve(process.env.PHITK_BUNDLE_EXE);
   let metadata;
@@ -90,7 +99,7 @@ function executablePath() {
 export function stageRuntime(exe, destination, extraDirectories = []) {
   const systemRoot = process.env.SystemRoot || 'C:\\Windows';
   const system = [path.join(systemRoot, 'System32'), path.join(systemRoot, 'SysWOW64')];
-  const search = [path.dirname(exe), tauri, ...extraDirectories,
+  const search = [path.dirname(exe), tauri, rustcSysrootBin(), ...extraDirectories,
     ...(process.env.PHITK_RUNTIME_DLL_DIRS || '').split(path.delimiter),
     ...(process.env.PATH || '').split(path.delimiter)].filter(Boolean);
   const machine = peImports(exe).machine;
