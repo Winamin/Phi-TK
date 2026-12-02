@@ -1,6 +1,7 @@
 {
   "build": {
     "beforeBuildCommand": "pnpm run build",
+    "beforeBundleCommand": "node scripts/prepare-windows-runtime.mjs",
     "beforeDevCommand": "pnpm dev",
     "frontendDist": "../dist",
     "devUrl": "http://localhost:5173"
@@ -31,10 +32,11 @@
       "providerShortName": null,
       "signingIdentity": null
     },
-    "resources": [
-      "assets",
-      "WebView2Loader.dll"
-    ],
+    "resources": {
+      "assets/": "assets/",
+      "WebView2Loader.dll": "WebView2Loader.dll",
+      "runtime-dlls/": "./"
+    },
     "shortDescription": "",
     "linux": {
       "deb": {
