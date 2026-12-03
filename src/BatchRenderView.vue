@@ -248,6 +248,8 @@ const menuCardId = ref<string | null>(null);
 const dragSelecting = ref(false);
 
 const isRenderingQueue = ref(false);
+/** Mirrors `<mdui-dropdown>`'s state so the caret can point at the menu. */
+const actionsOpen = ref(false);
 const renderMsg = ref('');
 const renderProgress = ref<number>(0);
 
@@ -1148,9 +1150,18 @@ function onHoldCoverChange(e: Event) {
           <mdui-icon-play-arrow v-else class="render-icon" aria-hidden="true"></mdui-icon-play-arrow>
         </mdui-button>
 
-        <mdui-dropdown placement="top-end" trigger="click">
-          <mdui-button slot="trigger" class="split-caret" :variant="isRenderingQueue ? 'tonal' : 'filled'" :aria-label="t('more-actions')">
-            <mdui-icon-arrow-drop-down aria-hidden="true"></mdui-icon-arrow-drop-down>
+        <mdui-dropdown
+          placement="top-end"
+          trigger="click"
+          @open="actionsOpen = true"
+          @close="actionsOpen = false">
+          <mdui-button
+            slot="trigger"
+            class="split-caret"
+            :variant="isRenderingQueue ? 'tonal' : 'filled'"
+            :aria-label="t('more-actions')"
+            :aria-expanded="actionsOpen ? 'true' : 'false'">
+            <mdui-icon-arrow-drop-down class="caret-icon" :class="{ 'is-open': actionsOpen }" aria-hidden="true"></mdui-icon-arrow-drop-down>
           </mdui-button>
           <mdui-menu>
             <mdui-menu-item :disabled="isAddingFiles" @click="addFiles">
@@ -1379,6 +1390,16 @@ function onHoldCoverChange(e: Event) {
 .split-caret {
   min-width: 44px;
   border-inline-start: 1px solid rgba(var(--mdui-color-on-surface), 0.24);
+}
+
+/* The caret flips to point at the menu it just opened. */
+.caret-icon {
+  transition: transform var(--app-motion-duration-spatial-fast)
+    var(--app-motion-spring-spatial-default, var(--mdui-motion-easing-emphasized-decelerate));
+}
+
+.caret-icon.is-open {
+  transform: rotate(180deg);
 }
 
 .render-icon {
