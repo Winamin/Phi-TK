@@ -148,6 +148,7 @@ import { convertFileSrc } from '@tauri-apps/api/core';
 import { toastError, toast, anyFilter, isString, validateFields } from './common';
 import type { ChartInfo, FileDropEvent, Task } from './model';
 import ConfigView from './components/ConfigView.vue';
+import ChartLoadingPreview from './components/ChartLoadingPreview.vue';
 import MdTextField from './components/md/MdTextField.vue';
 import MdSlider from './components/md/MdSlider.vue';
 import MdSwitch from './components/md/MdSwitch.vue';
@@ -192,6 +193,7 @@ const choosingChart = ref(false),
   parsingChart = ref(false);
 
 const flipCardRef = ref<HTMLElement>();
+const previewRef = ref<InstanceType<typeof ChartLoadingPreview> | null>(null);
 
 async function chooseChart(folder?: boolean) {
   if (choosingChart.value) return;
@@ -400,8 +402,7 @@ async function moveNext() {
   if (step.value === 'config') {
     const missing = (['name', 'level', 'charter'] as const).find((key) => !chartInfo.value?.[key].trim());
     if (missing) {
-      const source = previewSvg.value?.querySelector<SVGGraphicsElement>(`[data-preview-key="${missing}"]`);
-      if (source) editPreview(missing, source);
+      previewRef.value?.focusField(missing);
       toast(t('has-error'), 'error');
       return;
     }
@@ -465,17 +466,9 @@ function closeSurfaces() {
 const showShortcuts = ref(false);
 
 function onKeydown(e: KeyboardEvent) {
-  if (editingField.value) {
-    if (e.isComposing) return;
-    if (e.key === 'Enter' || e.key === 'Escape') {
-      e.preventDefault();
-      finishPreviewEdit(e.key === 'Enter');
-    } else if (e.key === 'Tab') {
-      e.preventDefault();
-      previewInput.value?.focus();
-    }
-    return;
-  }
+  // The preview's inline editor owns Enter/Esc/Tab while open, and every page-level
+  // shortcut has to stand down behind it.
+  if (previewRef.value?.isEditing) return;
   const target = e.target as HTMLElement | null;
   // Never hijack keys while the user is typing into a field.
   const typing = !!target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable);
@@ -524,23 +517,7 @@ function tryParseAspect(): number | undefined {
   return Number.isFinite(aspect) && aspect > 0 ? aspect : undefined;
 }
 
-type PreviewKey = 'name' | 'composer' | 'level' | 'charter' | 'illustrator' | 'tip';
-type PreviewField = {
-  id: string;
-  key: PreviewKey;
-  label: string;
-  text: string;
-  x: number;
-  y: number;
-  size: number;
-  width: number;
-  anchor?: 'middle';
-  dark?: boolean;
-};
-
-const illustrationLoading = ref(false),
-  previewSvg = ref<SVGSVGElement>(),
-  previewBounds = ref<Record<string, { x: number; y: number; width: number; height: number; size: number }>>({});
+const illustrationLoading = ref(false);
 let illustrationRequest = 0;
 
 function clearChartIllustration() {
@@ -566,156 +543,7 @@ async function loadChartIllustration(path: string, illustration?: string) {
   }
 }
 
-const previewHeight = computed(() => 1280 / (tryParseAspect() ?? chartInfo.value?.aspectRatio ?? 16 / 9));
-const previewCardY = computed(() => previewHeight.value * 0.4 - 340.48 / 3.55 / 2);
-const previewBrightness = computed(() => Math.min(1, (0.77 * (1 - (chartInfo.value?.backgroundDim ?? 0.1))) / 0.9));
-const previewFields = computed<PreviewField[]>(() => {
-  if (!chartInfo.value) return [];
-  const info = chartInfo.value,
-    height = previewHeight.value,
-    y = previewCardY.value,
-    cardHeight = 340.48 / 3.55,
-    level = info.level.trim().split(/\s+/);
-  return [
-    { id: 'name', key: 'name', label: 'chart-name', text: info.name, x: 124.98, y: y + cardHeight * 0.35, size: 38, width: 294.91 },
-    { id: 'composer', key: 'composer', label: 'composer', text: info.composer, x: 127.44, y: y + cardHeight * 0.74, size: 19, width: 256 },
-    {
-      id: 'level-number',
-      key: 'level',
-      label: 'level',
-      text: level[level.length - 1]?.match(/[0-9?][0-9?.]*/)?.[0] ?? '?',
-      x: 502,
-      y: y + cardHeight * 0.4,
-      size: 47,
-      width: 88.47,
-      anchor: 'middle',
-      dark: true,
-    },
-    { id: 'level-name', key: 'level', label: 'level', text: level[0] || '?', x: 502, y: y + cardHeight * 0.74, size: 16, width: 78.64, anchor: 'middle', dark: true },
-    { id: 'charter', key: 'charter', label: 'charter', text: info.charter, x: 163.78, y: y + cardHeight * 1.32 + height / 44 + 22, size: 22, width: 371.2 },
-    { id: 'illustrator', key: 'illustrator', label: 'illustrator', text: info.illustrator, x: 142.66, y: y + cardHeight * 1.32 + 56.52 + height / 44 + 22, size: 22, width: 371.2 },
-    { id: 'tip', key: 'tip', label: 'tip', text: info.tip || 'Tip: 彩~虹~课~题~模~式~', x: 67.2, y: height * 0.94 - 14, size: 25, width: 960 },
-  ];
-});
-
-function measurePreviewFields() {
-  const bounds: typeof previewBounds.value = {};
-  for (const field of previewFields.value) {
-    const text = previewSvg.value?.querySelector<SVGTextElement>(`[data-preview-text="${field.id}"]`);
-    if (!text) continue;
-    text.setAttribute('font-size', String(field.size));
-    const width = text.getComputedTextLength();
-    const size = width > field.width ? (field.size * field.width) / width : field.size;
-    text.setAttribute('font-size', String(size));
-    const box = text.getBBox();
-    const padding = field.id === 'name' ? 5 : 4;
-    bounds[field.id] = { x: box.x - padding, y: box.y - padding, width: Math.max(box.width, 24) + padding * 2, height: box.height + padding * 2, size };
-  }
-  previewBounds.value = bounds;
-}
-
-watch([previewFields, step], async () => {
-  await nextTick();
-  measurePreviewFields();
-});
-onMounted(() => document.fonts.ready.then(() => !disposed && measurePreviewFields()));
 onUnmounted(clearChartIllustration);
-
-const editingField = ref<PreviewKey | null>(null),
-  editorValue = ref(''),
-  editorFocused = ref(false),
-  previewEditor = ref<HTMLDivElement>(),
-  previewInput = ref<HTMLInputElement>();
-let editorOriginal: string | null = null,
-  editorSource: SVGGraphicsElement | null = null,
-  editorClosing = false,
-  editorMotion: gsap.core.Tween | undefined;
-const previewLabels: Record<PreviewKey, string> = { name: 'chart-name', composer: 'composer', level: 'level', charter: 'charter', illustrator: 'illustrator', tip: 'tip' };
-const editorRequired = computed(() => editingField.value !== null && ['name', 'level', 'charter'].includes(editingField.value));
-const editorDuration = () => (prefersReducedMotion() ? 0 : 0.4);
-
-watch(editorValue, (value) => {
-  if (editingField.value && chartInfo.value && !editorClosing) updatePreviewField(editingField.value, value);
-  previewInput.value?.setCustomValidity('');
-});
-
-function updatePreviewField(key: PreviewKey, value: string | null) {
-  if (!chartInfo.value) return;
-  if (key === 'tip') chartInfo.value.tip = value || null;
-  else chartInfo.value[key] = value ?? '';
-}
-
-function previewSourceRect(source: SVGGraphicsElement) {
-  const rect = source.getBoundingClientRect();
-  const text = source.querySelector('text');
-  const scale = (previewSvg.value?.getBoundingClientRect().width ?? 1280) / 1280;
-  return { left: rect.left, top: rect.top, width: Math.max(rect.width, 24), height: rect.height, fontSize: Number(text?.getAttribute('font-size') ?? 22) * scale };
-}
-
-async function editPreview(key: PreviewKey, source: SVGGraphicsElement) {
-  if (editingField.value || !chartInfo.value) return;
-  editorSource = source;
-  editorOriginal = chartInfo.value[key];
-  editorValue.value = chartInfo.value[key] ?? '';
-  editingField.value = key;
-  editorClosing = false;
-  const rect = previewSourceRect(source);
-  await nextTick();
-  if (!previewEditor.value || !previewInput.value) return;
-  gsap.set(previewEditor.value, { ...rect, borderRadius: 0 });
-  previewInput.value.focus({ preventScroll: true });
-  previewInput.value.select();
-  editorFocused.value = true;
-  const width = Math.min(560, window.innerWidth - 48);
-  editorMotion = gsap.to(previewEditor.value, {
-    left: (window.innerWidth - width) / 2,
-    top: (window.innerHeight - 64) / 2,
-    width,
-    height: 64,
-    fontSize: 24,
-    borderRadius: 12,
-    duration: editorDuration(),
-    ease: 'power3.inOut',
-  });
-}
-
-async function finishPreviewEdit(save: boolean) {
-  if (!editingField.value || !chartInfo.value || editorClosing) return;
-  if (save && editorRequired.value && !editorValue.value.trim()) {
-    previewInput.value?.setCustomValidity(t('rules.non-empty'));
-    previewInput.value?.reportValidity();
-    return;
-  }
-  editorClosing = true;
-  const key = editingField.value;
-  updatePreviewField(key, save ? editorValue.value : editorOriginal);
-  editorValue.value = chartInfo.value[key] ?? '';
-  editorFocused.value = false;
-  previewInput.value?.blur();
-  await nextTick();
-  measurePreviewFields();
-  await nextTick();
-  editorMotion?.kill();
-  editorMotion = gsap.to(previewEditor.value!, {
-    ...(editorSource ? previewSourceRect(editorSource) : { opacity: 0 }),
-    borderRadius: 0,
-    duration: editorDuration(),
-    ease: 'power3.inOut',
-    onComplete: () => {
-      editingField.value = null;
-      editorClosing = false;
-      nextTick(() => editorSource?.focus({ preventScroll: true }));
-    },
-  });
-}
-
-watch(step, () => {
-  editorMotion?.kill();
-  editingField.value = null;
-  editorFocused.value = false;
-  editorClosing = false;
-});
-onUnmounted(() => editorMotion?.kill());
 
 /** The dim slider stores 0–1 but reads better as a percentage on the handle label. */
 const dimLabel = (value: number) => `${Math.round(value * 100)}%`;
@@ -905,7 +733,7 @@ function aspectText(width: string, height: string) {
          maintain — each step owns the whole content area.
          ================================================================== -->
     <Transition name="page">
-      <section v-if="onStepPage" :key="step" class="step-page" :class="'is-' + step" :inert="editingField !== null || showShortcuts">
+      <section v-if="onStepPage" :key="step" class="step-page" :class="'is-' + step" :inert="previewRef?.isEditing || showShortcuts">
         <!-- ---------- Page app bar ---------- -->
         <header class="page-bar">
           <mdui-tooltip :content="t('prev-step')">
@@ -974,82 +802,12 @@ function aspectText(width: string, height: string) {
                 </div>
               </div>
               <div class="loading-preview-area">
-                <div class="loading-preview" :style="{ aspectRatio: 1280 / previewHeight, '--preview-aspect': 1280 / previewHeight }">
-                  <svg ref="previewSvg" :viewBox="`0 0 1280 ${previewHeight}`" :aria-label="t('loading-preview')">
-                    <defs>
-                      <filter id="loading-background" x="-50%" y="-50%" width="200%" height="200%" color-interpolation-filters="sRGB">
-                        <feGaussianBlur stdDeviation="50" />
-                        <feComponentTransfer>
-                          <feFuncR type="linear" :slope="previewBrightness" />
-                          <feFuncG type="linear" :slope="previewBrightness" />
-                          <feFuncB type="linear" :slope="previewBrightness" />
-                        </feComponentTransfer>
-                      </filter>
-                      <clipPath id="loading-illustration">
-                        <polygon
-                          :points="`646.69,${previewHeight * (0.5 - 1 / 17) - 170.24} 1208.84,${previewHeight * (0.5 - 1 / 17) - 170.24} 1119.7,${previewHeight * (0.5 - 1 / 17) + 170.24} 557.55,${previewHeight * (0.5 - 1 / 17) + 170.24}`" />
-                      </clipPath>
-                    </defs>
-                    <rect width="1280" :height="previewHeight" fill="black" />
-                    <image
-                      v-if="renderCover"
-                      :href="convertFileSrc(renderCover)"
-                      x="-80"
-                      y="-80"
-                      width="1440"
-                      :height="previewHeight + 160"
-                      preserveAspectRatio="xMidYMid slice"
-                      filter="url(#loading-background)" />
-                    <image
-                      v-if="renderCover"
-                      :href="convertFileSrc(renderCover)"
-                      x="557.55"
-                      :y="previewHeight * (0.5 - 1 / 17) - 170.24"
-                      width="651.29"
-                      height="340.48"
-                      preserveAspectRatio="xMidYMid slice"
-                      clip-path="url(#loading-illustration)" />
-                    <polygon
-                      :points="`108.31,${previewCardY} 574.72,${previewCardY} 549.61,${previewCardY + 95.91} 83.2,${previewCardY + 95.91}`"
-                      fill="black"
-                      fill-opacity="0.6" />
-                    <polygon :points="`466.19,${previewCardY - 3.84} 561.91,${previewCardY - 3.84} 534.79,${previewCardY + 99.75} 439.07,${previewCardY + 99.75}`" fill="white" />
-                    <text x="163.78" :y="previewCardY + 95.91 * 1.32 + 12" class="preview-credit-label">Chart</text>
-                    <text x="143.94" :y="previewCardY + 95.91 * 1.32 + 68.52" class="preview-credit-label">Illustration</text>
-                    <g
-                      v-for="field in previewFields"
-                      :key="field.id"
-                      class="preview-field"
-                      :class="{ 'is-dark': field.dark, 'is-editing': editingField === field.key }"
-                      :data-preview-key="field.key"
-                      role="button"
-                      tabindex="0"
-                      :aria-label="`${t(field.label)}: ${chartInfo[field.key] || (field.key === 'tip' ? t('tip-placeholder') : '')}`"
-                      @click="editPreview(field.key, $event.currentTarget as SVGGraphicsElement)"
-                      @keydown.enter.prevent.stop="editPreview(field.key, $event.currentTarget as SVGGraphicsElement)"
-                      @keydown.space.prevent.stop="editPreview(field.key, $event.currentTarget as SVGGraphicsElement)">
-                      <title>{{ t(field.label) }}{{ field.key === 'tip' ? ' · ' + t('tip-placeholder') : '' }}</title>
-                      <rect
-                        v-if="previewBounds[field.id]"
-                        :x="previewBounds[field.id].x"
-                        :y="previewBounds[field.id].y"
-                        :width="previewBounds[field.id].width"
-                        :height="previewBounds[field.id].height"
-                        :stroke-width="field.id === 'name' ? 3 : 1" />
-                      <text
-                        :data-preview-text="field.id"
-                        :x="field.x"
-                        :y="field.y"
-                        :font-size="previewBounds[field.id]?.size ?? field.size"
-                        :text-anchor="field.anchor ?? 'start'"
-                        dominant-baseline="middle">
-                        {{ field.text || t(field.label) }}
-                      </text>
-                    </g>
-                    <text x="1193.6" :y="previewHeight * 0.9325" text-anchor="end" font-size="22" fill="white">Loading...</text>
-                  </svg>
-                  <mdui-circular-progress v-if="illustrationLoading" class="illustration-spinner"></mdui-circular-progress>
-                </div>
+                <ChartLoadingPreview
+                  ref="previewRef"
+                  :chart-info="chartInfo"
+                  :cover-url="renderCover ? convertFileSrc(renderCover) : null"
+                  :aspect="tryParseAspect()"
+                  :loading="illustrationLoading" />
               </div>
             </form>
           </div>
@@ -1121,25 +879,6 @@ function aspectText(width: string, height: string) {
     <!-- ==================================================================
          Transient layers — drag affordance, parse spinner, shortcut help.
          ================================================================== -->
-
-    <!-- Deliberately not an `<mdui-dialog>`: this is a transient hover affordance,
-         and a modal would trap focus and animate on every drag event. -->
-    <Teleport to="body">
-      <div v-if="editingField" class="preview-edit-layer" :class="{ 'is-focused': editorFocused }" role="dialog" aria-modal="true" :aria-label="t(previewLabels[editingField])" v-focus-trap="true">
-        <div class="preview-edit-backdrop" @click="finishPreviewEdit(true)"></div>
-        <div ref="previewEditor" class="preview-editor" :class="{ 'is-dark': editingField === 'level' }">
-          <label for="loading-preview-input" class="preview-editor-label">{{ t(previewLabels[editingField]) }}</label>
-          <input
-            id="loading-preview-input"
-            ref="previewInput"
-            v-model="editorValue"
-            :required="editorRequired"
-            :placeholder="editingField === 'tip' ? t('tip-placeholder') : ''"
-            autocomplete="off" />
-          <span class="preview-editor-hint">{{ t('edit-hint') }}</span>
-        </div>
-      </div>
-    </Teleport>
 
     <Transition name="fade">
       <div v-if="fileHovering" class="overlay">
@@ -1660,147 +1399,6 @@ function aspectText(width: string, height: string) {
   min-height: 0;
 }
 
-.loading-preview {
-  position: relative;
-  width: 100%;
-  max-width: calc((100vh - 232px) * var(--preview-aspect));
-  overflow: hidden;
-  background-color: #000;
-  border-radius: var(--mdui-shape-corner-small);
-}
-
-.loading-preview svg {
-  display: block;
-  width: 100%;
-  height: 100%;
-  font-family: 'Ubuntu', system-ui, sans-serif;
-}
-
-.preview-credit-label {
-  fill: white;
-  font-size: 14px;
-}
-
-.preview-field {
-  color: white;
-  cursor: text;
-  outline: none;
-  @include mo.effects(opacity, fast);
-}
-
-.preview-field.is-dark {
-  color: black;
-}
-
-.preview-field.is-editing {
-  opacity: 0;
-}
-
-.preview-field text {
-  fill: currentColor;
-}
-
-.preview-field rect {
-  fill: transparent;
-  stroke: currentColor;
-  @include mo.effects(fill, fast);
-}
-
-.preview-field:hover rect,
-.preview-field:focus-visible rect {
-  fill: rgba(255, 255, 255, 0.2);
-  stroke-width: 3;
-}
-
-.preview-field.is-dark:hover rect,
-.preview-field.is-dark:focus-visible rect {
-  fill: rgba(0, 0, 0, 0.12);
-}
-
-.illustration-spinner {
-  position: absolute;
-  top: 50%;
-  left: 69%;
-  width: 32px;
-  height: 32px;
-  transform: translate(-50%, -50%);
-}
-
-.preview-edit-layer {
-  position: fixed;
-  inset: 0;
-  z-index: 100;
-}
-
-.preview-edit-backdrop {
-  position: absolute;
-  inset: 0;
-  background-color: rgba(var(--mdui-color-scrim), 0);
-  backdrop-filter: blur(0);
-  @include mo.effects((background-color, backdrop-filter), fast);
-}
-
-.is-focused .preview-edit-backdrop {
-  background-color: rgba(var(--mdui-color-scrim), 0.35);
-  backdrop-filter: blur(12px);
-}
-
-.preview-editor {
-  position: fixed;
-  color: #fff;
-  border: 1px solid currentColor;
-  background-color: rgba(0, 0, 0, 0.6);
-  font-family: 'Ubuntu', system-ui, sans-serif;
-}
-
-.preview-editor.is-dark {
-  color: #000;
-  background-color: #fff;
-}
-
-.preview-editor input {
-  display: block;
-  width: 100%;
-  height: 100%;
-  padding: 0 8px;
-  border: 0;
-  border-radius: inherit;
-  outline: none;
-  background-color: transparent;
-  color: inherit;
-  font: inherit;
-}
-
-.preview-editor input::placeholder {
-  color: inherit;
-  opacity: 0.55;
-}
-
-.preview-editor-label,
-.preview-editor-hint {
-  position: absolute;
-  left: 0;
-  color: #fff;
-  font-family: 'Roboto', system-ui, sans-serif;
-  font-size: var(--mdui-typescale-body-medium-size);
-  white-space: nowrap;
-  opacity: 0;
-  @include mo.effects(opacity, fast);
-}
-
-.preview-editor-label {
-  bottom: calc(100% + 12px);
-}
-
-.preview-editor-hint {
-  top: calc(100% + 12px);
-}
-
-.is-focused .preview-editor-label,
-.is-focused .preview-editor-hint {
-  opacity: 1;
-}
-
 .field-group {
   display: flex;
   flex-direction: column;
@@ -2192,9 +1790,6 @@ function aspectText(width: string, height: string) {
     grid-template-columns: 1fr;
     gap: 16px;
   }
-  .loading-preview {
-    max-width: none;
-  }
   .render-hero {
     flex-direction: column;
     align-items: flex-start;
@@ -2217,9 +1812,6 @@ function aspectText(width: string, height: string) {
   }
   .config-controls .field-toggle {
     grid-column: 1 / -1;
-  }
-  .loading-preview {
-    max-width: calc((100vh - 288px) * var(--preview-aspect));
   }
   .bento {
     grid-template-columns: repeat(2, minmax(0, 1fr));

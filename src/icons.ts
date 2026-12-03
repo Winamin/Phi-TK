@@ -14,6 +14,7 @@
 import '@mdui/icons/play-arrow.js';
 import '@mdui/icons/play-circle.js';
 import '@mdui/icons/play-circle--outlined.js';
+import '@mdui/icons/slideshow.js';
 import '@mdui/icons/stop.js';
 import '@mdui/icons/pause.js';
 import '@mdui/icons/arrow-back.js';

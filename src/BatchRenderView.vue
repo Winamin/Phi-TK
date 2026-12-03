@@ -69,6 +69,15 @@ en:
   hold-keep: Keep
   hold-on: On
   hold-off: Off
+  field-required: Fill in the name, level and charter first
+  demo: Demo
+  more-actions: More actions
+  confirm: OK
+  cancel: Cancel
+  delete-selected: "Delete selected ({count})"
+  delete-selected-confirm: "Delete the {count} selected charts?"
+  delete: Delete
+  no-cover: No illustration
 zh-CN:
   title: 批量渲染
   chart-file: 谱面文件
@@ -139,20 +148,30 @@ zh-CN:
   hold-keep: 保持
   hold-on: 开启
   hold-off: 关闭
+  field-required: 请先填写谱面名称、难度与谱师
+  demo: 演示
+  more-actions: 更多操作
+  confirm: 确定
+  cancel: 取消
+  delete-selected: "删除选中 ({count})"
+  delete-selected-confirm: "确定删除选中的 {count} 个谱面？"
+  delete: 删除
+  no-cover: 无插画
 </i18n>
 
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
+import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
-import { invoke } from '@tauri-apps/api/core';
+import { convertFileSrc, invoke } from '@tauri-apps/api/core';
 import { getOutputPathArg } from './outputPath';
 import { open } from '@tauri-apps/plugin-dialog';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import moment from 'moment';
 
-import { toast, toastError, validateFields } from './common';
+import { toast, toastError } from './common';
 import type { ChartInfo, RenderConfig } from './model';
 import ConfigView from '@/components/ConfigView.vue';
+import ChartLoadingPreview from '@/components/ChartLoadingPreview.vue';
 import MdCheckbox from '@/components/md/MdCheckbox.vue';
 import MdSlider from '@/components/md/MdSlider.vue';
 import MdSwitch from '@/components/md/MdSwitch.vue';
@@ -179,13 +198,55 @@ const selectedPreset = ref<string>('default');
 const presets = ref<{ name: string }[]>([]);
 const configViewRef = ref<InstanceType<typeof ConfigView> | null>(null);
 const configDialog = ref(false);
-const editDialog = ref(false);
 const bulkEditDialog = ref(false);
 const editingChartId = ref<string | null>(null);
 const editingChart = computed(() => (editingChartId.value ? charts.value.find((c) => c.id === editingChartId.value) : undefined));
-const editForm = ref<HTMLFormElement>();
+const previewRef = ref<InstanceType<typeof ChartLoadingPreview> | null>(null);
 
-const currentRenderingId = ref<string | null>(null);
+/**
+ * The chart-info surface is not a dialog any more: clicking a card expands that card
+ * over the whole grid, so the panel is pinned to the card's own position and grows out
+ * of it (`panelOrigin` is the card centre relative to the grid area).
+ */
+const panelOpen = ref(false);
+const panelOrigin = ref('50% 50%');
+const mainRef = ref<HTMLElement>();
+const panelRef = ref<HTMLElement>();
+
+/** Height of the panel's title bar, and width of the controls column inside it. */
+const PANEL_BAR_HEIGHT = 52;
+const PANEL_CONTROLS_WIDTH = 300;
+const PANEL_STACK_BELOW = 840;
+
+/**
+ * The panel is sized to the card rather than stretched over the grid: at the card's own
+ * aspect the scene has nothing to letterbox, and the window ends up exactly as large as
+ * what it shows.
+ */
+const panelBox = ref<{ width: number; height: number } | null>(null);
+
+function measurePanel() {
+  const area = mainRef.value;
+  const chart = editingChart.value;
+  if (!area || !chart?.chartInfo) return;
+  const rect = area.getBoundingClientRect();
+  // Below the stacked breakpoint the controls sit under the scene, so the panel fills.
+  if (rect.width < PANEL_STACK_BELOW) { panelBox.value = null; return; }
+  const aspect = tryParseAspect(chart.aspectWidth, chart.aspectHeight) ?? chart.chartInfo.aspectRatio ?? 16 / 9;
+  let height = rect.height;
+  let width = (height - PANEL_BAR_HEIGHT) * aspect + PANEL_CONTROLS_WIDTH;
+  if (width > rect.width) {
+    width = rect.width;
+    height = (width - PANEL_CONTROLS_WIDTH) / aspect + PANEL_BAR_HEIGHT;
+  }
+  panelBox.value = { width: Math.round(width), height: Math.round(height) };
+}
+
+/** Card whose delete affordance was revealed by a right-click. */
+const menuCardId = ref<string | null>(null);
+/** True while a left-button drag is painting the selection across cards. */
+const dragSelecting = ref(false);
+
 const isRenderingQueue = ref(false);
 const renderMsg = ref('');
 const renderProgress = ref<number>(0);
@@ -370,6 +431,53 @@ async function addFolder() {
   finally { isAddingFolder.value = false; }
 }
 
+/**
+ * Illustrations are staged through the same backend command `RenderView`/`TasksView` use:
+ * the file is extracted from the archive into the app cache, and that plain path is what
+ * `convertFileSrc` can serve to the webview.
+ *
+ * They live in their own map rather than on the chart record: that keeps a few thousand
+ * cache URLs out of the persisted JSON and out of the deep watcher, and — because only
+ * the rows on screen ever ask for one — opening a 2000-chart library no longer fires 2000
+ * IPC calls, 2000 cache writes and 2000 image decodes for cards nobody is looking at.
+ */
+const covers = reactive(new Map<string, string>());
+const coverInflight = new Set<string>();
+const coverQueue: string[] = [];
+const COVER_CONCURRENCY = 3;
+let coverBusy = 0;
+
+const chartsById = computed(() => new Map(charts.value.map((c) => [c.id, c])));
+
+function pumpCovers() {
+  while (coverBusy < COVER_CONCURRENCY && coverQueue.length) {
+    const id = coverQueue.shift()!;
+    const chart = chartsById.value.get(id);
+    if (!chart?.chartInfo?.illustration) { coverInflight.delete(id); continue; }
+    coverBusy++;
+    coverInflight.add(id);
+    invoke<string>('load_chart_illustration', { path: chart.path, illustration: chart.chartInfo.illustration })
+      .then((path) => { if (!covers.has(id)) covers.set(id, convertFileSrc(path)); })
+      .catch((e) => console.error('Failed to load chart illustration:', e))
+      .finally(() => {
+        coverBusy--;
+        coverInflight.delete(id);
+        pumpCovers();
+      });
+  }
+}
+
+/** Queue only what is on (or just off) screen; a fast scroll discards the rest. */
+function queueCovers(list: BatchChart[]) {
+  coverQueue.length = 0;
+  for (const chart of list) {
+    if (!chart.chartInfo?.illustration) continue;
+    if (covers.has(chart.id) || coverInflight.has(chart.id)) continue;
+    coverQueue.push(chart.id);
+  }
+  pumpCovers();
+}
+
 async function addChart(path: string) {
   if (charts.value.some((c) => c.path === path)) return;
   const placeholder: BatchChart = { id: generateId(), path, name: t('adding-charts'), level: '...', charter: '...', status: 'pending', selected: true };
@@ -389,10 +497,53 @@ async function addChart(path: string) {
   }
 }
 
-function clearList() { if (confirm(t('clear-list') + '?')) charts.value = []; }
+/* `window.confirm` is not synchronous in the webview: it returns before the sheet is
+   answered, so the list was already gone by the time the question appeared. These
+   actions ask first, then act. */
+const confirmOpen = ref(false);
+const confirmMessage = ref('');
+let confirmResolve: ((ok: boolean) => void) | null = null;
+
+function askConfirm(message: string) {
+  confirmMessage.value = message;
+  confirmOpen.value = true;
+  return new Promise<boolean>((resolve) => { confirmResolve = resolve; });
+}
+
+function settleConfirm(ok: boolean) {
+  confirmOpen.value = false;
+  confirmResolve?.(ok);
+  confirmResolve = null;
+}
+
+/** The footer of the selection bar acts on the selection, or on everything when the
+    selection is empty or complete. */
+const partialSelection = computed(() => selectedCount.value > 0 && selectedCount.value < charts.value.length);
+
+async function clearList() {
+  if (!charts.value.length) return;
+  if (!(await askConfirm(t('clear-list') + '?'))) return;
+  charts.value = [];
+  covers.clear();
+}
+
+async function removeSelected() {
+  const count = selectedCount.value;
+  if (!count) return;
+  if (!(await askConfirm(t('delete-selected-confirm', { count })))) return;
+  charts.value = charts.value.filter((c) => !c.selected);
+}
+
+async function removeSelectedOrAll() {
+  if (partialSelection.value) await removeSelected();
+  else await clearList();
+}
 function clearDone() { charts.value = charts.value.filter((c) => c.status !== 'done'); }
 function retryFailed() { charts.value.forEach((c) => { if (c.status === 'failed') c.status = 'pending'; }); }
-function removeChart(id: string) { charts.value = charts.value.filter((c) => c.id !== id); }
+function removeChart(id: string) {
+  charts.value = charts.value.filter((c) => c.id !== id);
+  if (menuCardId.value === id) menuCardId.value = null;
+}
 
 async function buildRenderParams() {
   if (!(await invoke('test_ffmpeg'))) throw new Error(t('ffmpeg-not-found'));
@@ -416,7 +567,6 @@ async function startRender() {
     for (const chart of charts.value) {
       if (!isRenderingQueue.value) break;
       if (!chart.selected || chart.status !== 'pending') continue;
-      currentRenderingId.value = chart.id;
       chart.status = 'rendering';
       renderProgress.value = 0;
       try {
@@ -433,7 +583,6 @@ async function startRender() {
   } catch (err) { toastError(err); }
   finally {
     isRenderingQueue.value = false;
-    currentRenderingId.value = null;
     renderMsg.value = '';
     renderProgress.value = 0;
   }
@@ -447,6 +596,87 @@ const filteredCharts = computed(() => {
   return charts.value.filter((c) => c.name.toLowerCase().includes(q) || c.level.toLowerCase().includes(q) || c.charter.toLowerCase().includes(q));
 });
 
+/* ===== Row windowing =====
+   Hundreds of cards is enough to make scrolling stutter, so the grid mounts only the rows
+   around the viewport plus two rows of margin and reserves the rest of the height on a
+   spacer. Cards are square, so a row is exactly one card tall. */
+const CARD_MIN_WIDTH = 160;
+const OVERSCAN_ROWS = 2;
+
+const gridScrollRef = ref<HTMLElement>();
+const gridWidth = ref(0);
+const gridHeight = ref(0);
+const gridScrollTop = ref(0);
+
+/**
+ * `repeat(auto-fill, minmax(160px, 1fr))` resolves to exactly this many columns, so the
+ * windowing maths below and the CSS track have to agree on the 160px minimum.
+ */
+const gridColumns = computed(() => Math.max(1, Math.floor(gridWidth.value / CARD_MIN_WIDTH)));
+const rowHeight = computed(() => (gridWidth.value ? gridWidth.value / gridColumns.value : 0));
+const gridRows = computed(() => Math.ceil(filteredCharts.value.length / gridColumns.value));
+const gridSpan = computed(() => gridRows.value * rowHeight.value);
+
+const firstRow = computed(() =>
+  rowHeight.value ? Math.max(0, Math.floor(gridScrollTop.value / rowHeight.value) - OVERSCAN_ROWS) : 0);
+const lastRow = computed(() =>
+  rowHeight.value
+    ? Math.min(gridRows.value - 1, Math.ceil((gridScrollTop.value + gridHeight.value) / rowHeight.value) + OVERSCAN_ROWS)
+    : gridRows.value - 1);
+
+/** Always starts on a row boundary, so the window keeps the sheet's column alignment. */
+const visibleCharts = computed(() => {
+  if (!gridWidth.value) return filteredCharts.value;
+  const start = firstRow.value * gridColumns.value;
+  const end = (lastRow.value + 1) * gridColumns.value;
+  return filteredCharts.value.slice(start, Math.min(end, filteredCharts.value.length));
+});
+const windowOffset = computed(() => firstRow.value * rowHeight.value);
+
+/* The window is re-sliced only when a row boundary is crossed, so the scroll position is
+   snapped to a row here: within a row the container's own scrolling moves the pixels, and
+   nothing in Vue re-renders at all. */
+let scrollFrame = 0;
+function onGridScroll() {
+  if (scrollFrame) return;
+  scrollFrame = requestAnimationFrame(() => {
+    scrollFrame = 0;
+    const top = gridScrollRef.value?.scrollTop ?? 0;
+    const snapped = rowHeight.value ? Math.floor(top / rowHeight.value) * rowHeight.value : top;
+    if (snapped !== gridScrollTop.value) gridScrollTop.value = snapped;
+  });
+}
+
+/* The scroller only enters the DOM once there is something to show, so it is watched
+   rather than measured on mount. */
+let gridObserver: ResizeObserver | undefined;
+watch(gridScrollRef, (el) => {
+  gridObserver?.disconnect();
+  if (!el) return;
+  const sync = () => {
+    gridWidth.value = el.clientWidth;
+    gridHeight.value = el.clientHeight;
+  };
+  sync();
+  gridObserver = new ResizeObserver(sync);
+  gridObserver.observe(el);
+});
+onUnmounted(() => {
+  gridObserver?.disconnect();
+  if (scrollFrame) cancelAnimationFrame(scrollFrame);
+  if (progressFrame) cancelAnimationFrame(progressFrame);
+});
+
+/** A new search starts at the top rather than mid-list; adding or removing a chart keeps
+    the current position, which is where the user is working. */
+watch(searchQuery, () => {
+  gridScrollRef.value?.scrollTo({ top: 0 });
+  gridScrollTop.value = 0;
+});
+
+const hasFailed = computed(() => charts.value.some((c) => c.status === 'failed'));
+const hasDone = computed(() => charts.value.some((c) => c.status === 'done'));
+
 const selectedCount = computed(() => charts.value.filter((c) => c.selected).length);
 const allSelected = computed(() => charts.value.length > 0 && selectedCount.value === charts.value.length);
 
@@ -459,25 +689,160 @@ let disposed = false;
 const unlistenFns: UnlistenFn[] = [];
 function track(p: Promise<UnlistenFn>) { p.then((fn) => disposed ? fn() : unlistenFns.push(fn)).catch((e) => console.error('Failed to register listener:', e)); }
 
-onUnmounted(() => { disposed = true; unlistenFns.forEach((fn) => fn()); unlistenFns.length = 0; });
+onUnmounted(() => {
+  disposed = true;
+  unlistenFns.forEach((fn) => fn());
+  unlistenFns.length = 0;
+  window.removeEventListener('pointerdown', onWindowPointerDown);
+  window.removeEventListener('resize', measurePanel);
+});
 
 track(listen('render-msg', (msg) => { renderMsg.value = msg.payload as string; }));
+/* The encoder emits progress far faster than the screen refreshes; keeping the newest
+   payload and painting once per frame avoids re-rendering the cards on every event. */
+let progressFrame = 0;
+let pendingProgress: { progress: number; fps: number; estimate: number } | null = null;
 track(listen('render-progress', (msg) => {
-  const p = msg.payload as { progress: number; fps: number; estimate: number };
-  renderMsg.value = `FPS: ${p.fps} | ${t('eta')}: ${moment.duration(p.estimate, 'seconds').humanize(true, { ss: 1 })}`;
-  renderProgress.value = p.progress * 100;
+  pendingProgress = msg.payload as { progress: number; fps: number; estimate: number };
+  if (progressFrame) return;
+  progressFrame = requestAnimationFrame(() => {
+    progressFrame = 0;
+    if (!pendingProgress) return;
+    renderMsg.value = `FPS: ${pendingProgress.fps} | ${t('eta')}: ${moment.duration(pendingProgress.estimate, 'seconds').humanize(true, { ss: 1 })}`;
+    renderProgress.value = pendingProgress.progress * 100;
+  });
 }));
 
-function openEditDialog(id: string) { editingChartId.value = id; editDialog.value = true; }
+/**
+ * Opening a card for editing: the panel is anchored on that card so it reads as the card
+ * itself unfolding, rather than a window appearing from nowhere.
+ */
+let lastCardEl: HTMLElement | null = null;
+
+async function openEditDialog(id: string, el?: HTMLElement | null) {
+  const chart = charts.value.find((c) => c.id === id);
+  if (!chart?.chartInfo) return toast(t('chart-info-missing'), 'error');
+  const area = mainRef.value;
+  if (area && el) {
+    const a = area.getBoundingClientRect();
+    const c = el.getBoundingClientRect();
+    const x = ((c.left + c.width / 2 - a.left) / a.width) * 100;
+    const y = ((c.top + c.height / 2 - a.top) / a.height) * 100;
+    panelOrigin.value = `${x}% ${y}%`;
+  } else {
+    panelOrigin.value = '50% 50%';
+  }
+  lastCardEl = el ?? null;
+  editingChartId.value = id;
+  menuCardId.value = null;
+  panelOpen.value = true;
+  // The card that opened the panel is now underneath it, so focus has to follow the
+  // content — otherwise keyboard focus sits on a hidden card.
+  await nextTick();
+  measurePanel();
+  panelRef.value?.focus({ preventScroll: true });
+}
+
+/* `editingChartId` survives the leave transition — the panel keeps rendering its fields
+   while it shrinks away, so the id is only dropped once the animation is done. */
+function closeEditDialog() { panelOpen.value = false; }
+function onPanelClosed() {
+  editingChartId.value = null;
+  lastCardEl?.focus({ preventScroll: true });
+  lastCardEl = null;
+}
 
 async function saveChartInfo() {
-  if (!editForm.value || !editingChartId.value) return;
-  if (!validateFields(editForm.value)) return;
+  if (!editingChartId.value) return;
   const chart = charts.value.find((c) => c.id === editingChartId.value);
-  if (!chart) return;
+  if (!chart?.chartInfo) return;
+  const missing = (['name', 'level', 'charter'] as const).find((key) => !chart.chartInfo![key].trim());
+  if (missing) {
+    previewRef.value?.focusField(missing);
+    toast(t('field-required'), 'error');
+    return;
+  }
   const asp = tryParseAspect(chart.aspectWidth, chart.aspectHeight);
   if (asp && chart.chartInfo) chart.chartInfo.aspectRatio = asp;
-  editDialog.value = false;
+  // Collapsed cards read their label from the list item, not from `chartInfo`, so an
+  // edited name/level/charter has to be mirrored or the grid would keep the old text.
+  if (chart.chartInfo) {
+    chart.name = chart.chartInfo.name;
+    chart.level = chart.chartInfo.level;
+    chart.charter = chart.chartInfo.charter;
+  }
+  closeEditDialog();
+}
+
+/* ===== Card gestures =====
+   A left press either opens the card (release without movement) or paints a selection
+   across every card it passes over. Right-click reveals that card's delete affordance.
+   Both live on the card rather than in a menu, so the grid stays one flat surface. */
+const DRAG_THRESHOLD = 6;
+let press: { id: string; x: number; y: number; el: HTMLElement } | null = null;
+let pressMoved = false;
+/* Card currently under the pointer during a sweep; each *entry* toggles that card, so
+   dragging back over one that was just selected takes the selection off again. */
+let sweepCardId: string | null = null;
+
+function onCardPointerDown(e: PointerEvent, chart: BatchChart) {
+  if (e.button !== 0) return;
+  const target = e.target as HTMLElement | null;
+  if (target?.closest('.card-check') || target?.closest('mdui-button-icon')) return;
+  press = { id: chart.id, x: e.clientX, y: e.clientY, el: e.currentTarget as HTMLElement };
+  pressMoved = false;
+  sweepCardId = null;
+  window.addEventListener('pointermove', onCardPointerMove);
+  window.addEventListener('pointerup', onCardPointerUp, { once: true });
+  window.addEventListener('pointercancel', onCardPointerCancel, { once: true });
+}
+
+function onCardPointerMove(e: PointerEvent) {
+  if (!press) return;
+  if (!pressMoved && Math.hypot(e.clientX - press.x, e.clientY - press.y) < DRAG_THRESHOLD) return;
+  if (!pressMoved) {
+    // The sweep includes the card it started on; a click (no movement) still opens it.
+    pressMoved = true;
+    dragSelecting.value = true;
+    const startId = press.id;
+    sweepCardId = startId;
+    const start = charts.value.find((c) => c.id === startId);
+    if (start && start.status !== 'rendering') start.selected = !start.selected;
+  }
+  const target = document.elementFromPoint(e.clientX, e.clientY) as HTMLElement | null;
+  const id = target?.closest<HTMLElement>('[data-card-id]')?.dataset.cardId;
+  if (!id || id === sweepCardId) return;
+  sweepCardId = id;
+  const chart = charts.value.find((c) => c.id === id);
+  if (chart && chart.status !== 'rendering') chart.selected = !chart.selected;
+}
+
+function endPress() {
+  window.removeEventListener('pointermove', onCardPointerMove);
+  window.removeEventListener('pointerup', onCardPointerUp);
+  const current = press;
+  const dragged = pressMoved;
+  press = null;
+  pressMoved = false;
+  sweepCardId = null;
+  dragSelecting.value = false;
+  return { current, dragged };
+}
+
+function onCardPointerUp() {
+  const { current, dragged } = endPress();
+  if (!current || dragged) return;
+  openEditDialog(current.id, current.el);
+}
+
+function onCardPointerCancel() { endPress(); }
+
+function onCardContextMenu(chart: BatchChart) { menuCardId.value = chart.id; }
+
+function onWindowPointerDown(e: PointerEvent) {
+  if (!menuCardId.value) return;
+  const target = e.target as HTMLElement | null;
+  if (!target?.closest('.card-delete')) menuCardId.value = null;
 }
 
 function openBulkEditDialog() {
@@ -508,11 +873,42 @@ onMounted(() => {
   getPresets();
   const saved = localStorage.getItem(STORAGE_KEY);
   if (saved) {
-    try { charts.value = JSON.parse(saved).map((c: any) => ({ ...c, status: c.status === 'rendering' ? 'failed' : c.status })); } catch { /* empty */ }
+    try {
+      charts.value = JSON.parse(saved).map((c: any) => ({
+        ...c,
+        status: c.status === 'rendering' ? 'failed' : c.status,
+      }));
+    } catch { /* empty */ }
   }
+  window.addEventListener('pointerdown', onWindowPointerDown);
+  window.addEventListener('resize', measurePanel);
+  setTimeout(() => { persistReady = true; }, 0);
 });
 
-watch(charts, (val) => { localStorage.setItem(STORAGE_KEY, JSON.stringify(val)); }, { deep: true });
+/* A deep watch fires on every selection tick, and serialising a few thousand charts is
+   milliseconds of main-thread work each time — so writes are coalesced into one per quiet
+   moment instead. */
+let persistTimer: ReturnType<typeof setTimeout> | undefined;
+/* The restore itself trips the watcher; writing back what was just read would serialise
+   a few thousand charts for nothing on every launch. */
+let persistReady = false;
+watch(charts, () => {
+  if (!persistReady || persistTimer) return;
+  persistTimer = setTimeout(() => {
+    persistTimer = undefined;
+    try { localStorage.setItem(STORAGE_KEY, JSON.stringify(charts.value)); } catch { /* empty */ }
+  }, 600);
+}, { deep: true });
+onUnmounted(() => { if (persistTimer) clearTimeout(persistTimer); });
+
+/* Only the rows in the window ask for an illustration. */
+watch(visibleCharts, (list) => queueCovers(list), { immediate: true });
+
+/* The panel is a fixed pixel size derived from the card, so it has to be recomputed when
+   either side of that calculation moves. */
+watch(() => [panelOpen.value, editingChart.value?.aspectWidth, editingChart.value?.aspectHeight], () => {
+  if (panelOpen.value) nextTick(measurePanel);
+});
 
 function onHoldCoverChange(e: Event) {
   const v = (e.target as HTMLElement & { value?: string }).value;
@@ -523,35 +919,9 @@ function onHoldCoverChange(e: Event) {
 
 <template>
   <div class="batch-layout">
-    <!-- Header -->
-    <div class="batch-header">
-      <div class="header-row">
-        <div class="search-wrap">
-          <mdui-icon-search class="search-icon" aria-hidden="true"></mdui-icon-search>
-          <input
-            v-model="searchQuery"
-            role="searchbox"
-            :placeholder="t('search-placeholder')"
-            :aria-label="t('search-placeholder')"
-            class="search-input" />
-        </div>
-        <div class="header-actions">
-          <mdui-button variant="tonal" :disabled="isAddingFiles" @click="addFiles">
-            <mdui-icon-note-add--outlined slot="icon"></mdui-icon-note-add--outlined>
-            <span class="btn-label">{{ t('add-files') }}</span>
-          </mdui-button>
-          <mdui-button variant="tonal" :disabled="isAddingFolder" @click="addFolder">
-            <mdui-icon-create-new-folder--outlined slot="icon"></mdui-icon-create-new-folder--outlined>
-            <span class="btn-label">{{ t('add-folder') }}</span>
-          </mdui-button>
-          <mdui-button variant="tonal" @click="configDialog = true">
-            <mdui-icon-settings--outlined slot="icon"></mdui-icon-settings--outlined>
-            <span class="btn-label">{{ t('configure') }}</span>
-          </mdui-button>
-        </div>
-      </div>
-    </div>
-
+    <!-- Everything the detail view has to cover: the selection bar and the grid. The
+         footer stays outside so the render action keeps its place under the panel. -->
+    <div ref="mainRef" class="batch-main">
     <!-- Selection bar -->
     <div class="selection-bar">
       <div class="sel-left">
@@ -566,42 +936,23 @@ function onHoldCoverChange(e: Event) {
         </mdui-button>
       </div>
       <div class="sel-right">
-        <mdui-button v-if="charts.some((c) => c.status === 'failed')" variant="text" @click="retryFailed">
+        <mdui-button v-if="hasFailed" variant="text" @click="retryFailed">
           <mdui-icon-refresh slot="icon"></mdui-icon-refresh>
           {{ t('retry-failed') }}
         </mdui-button>
-        <mdui-button v-if="charts.some((c) => c.status === 'done')" variant="text" @click="clearDone">
+        <mdui-button v-if="hasDone" variant="text" @click="clearDone">
           <mdui-icon-done-all slot="icon"></mdui-icon-done-all>
           {{ t('clear-done') }}
         </mdui-button>
-        <mdui-button variant="text" :disabled="!charts.length" @click="clearList">
+        <mdui-button v-if="selectedCount" variant="text" @click="removeSelectedOrAll">
           <mdui-icon-delete--outlined slot="icon"></mdui-icon-delete--outlined>
-          {{ t('clear-list') }}
+          {{ partialSelection ? t('delete-selected', { count: selectedCount }) : t('clear-list') }}
         </mdui-button>
       </div>
     </div>
 
-    <!-- Render bar -->
-    <div class="render-bar">
-      <template v-if="isRenderingQueue">
-        <mdui-chip variant="elevated" class="rendering-chip">
-          <mdui-circular-progress slot="icon" class="spin-anim"></mdui-circular-progress>
-          {{ t('rendering') }}
-        </mdui-chip>
-        <mdui-button variant="text" @click="stopRender" style="color: var(--mdui-color-error)">
-          <mdui-icon-stop slot="icon"></mdui-icon-stop>
-          {{ t('stop-render') }}
-        </mdui-button>
-      </template>
-      <template v-else>
-        <mdui-button variant="filled" :disabled="!selectedCount" @click="startRender">
-          <mdui-icon-play-arrow slot="icon"></mdui-icon-play-arrow>
-          {{ t('start-render') }} ({{ selectedCount }})
-        </mdui-button>
-      </template>
-    </div>
-
-    <!-- Chart list -->
+    <!-- Chart grid. The render action floats in its bottom-right corner, right where the
+         pointer already rests after sweeping the grid. -->
     <div class="chart-list">
       <div v-if="!charts.length" class="empty-state">
         <mdui-icon-inbox--outlined class="empty-icon"></mdui-icon-inbox--outlined>
@@ -611,54 +962,232 @@ function onHoldCoverChange(e: Event) {
         <mdui-icon-search class="empty-icon"></mdui-icon-search>
         <p class="md3-body">{{ t('no-results') }}</p>
       </div>
-      <div v-else class="list-scroll">
-        <div v-for="item in filteredCharts" :key="item.id" class="chart-row" :class="{ 'is-rendering': item.status === 'rendering', 'is-failed': item.status === 'failed' }">
-          <div v-if="item.status === 'rendering' && item.id === currentRenderingId" class="progress-bg" :style="{ width: `${renderProgress}%` }"></div>
-          <div class="row-content">
+
+      <div
+        v-else
+        ref="gridScrollRef"
+        class="chart-grid"
+        :class="{ 'is-drag-selecting': dragSelecting }"
+        @scroll.passive="onGridScroll">
+        <div class="grid-canvas" :style="{ height: `${gridSpan}px` }">
+        <div class="grid-window" :style="{ transform: `translateY(${windowOffset}px)` }">
+        <article
+          v-for="item in visibleCharts"
+          :key="item.id"
+          class="chart-card"
+          :class="{
+            'is-selected': item.selected,
+            'is-rendering': item.status === 'rendering',
+            'is-failed': item.status === 'failed',
+          }"
+          :data-card-id="item.id"
+          role="button"
+          tabindex="0"
+          :aria-label="item.name"
+          @pointerdown="onCardPointerDown($event, item)"
+          @contextmenu.prevent="onCardContextMenu(item)"
+          @keydown.enter.prevent="openEditDialog(item.id)"
+          @keydown.space.prevent="openEditDialog(item.id)">
+          <!-- Unselected cards still show the illustration, cropped to the card's square. -->
+          <div class="card-media">
+            <img
+              v-if="covers.get(item.id)"
+              class="card-image"
+              :src="covers.get(item.id)"
+              alt=""
+              draggable="false"
+              loading="lazy"
+              decoding="async" />
+            <mdui-icon-image v-else class="card-media-icon" aria-hidden="true"></mdui-icon-image>
+          </div>
+          <span class="card-veil"></span>
+
+          <span class="card-check" @pointerdown.stop @click.stop>
             <MdCheckbox
               v-model="item.selected"
               :disabled="item.status === 'rendering'"
               :label="t('select-item', { name: item.name })" />
-            <div class="row-info">
-              <div class="row-title">
-                <span class="row-name" :title="item.name">{{ item.name }}</span>
-                <mdui-chip variant="outlined" class="level-chip">{{ item.level }}</mdui-chip>
-              </div>
-              <div class="row-sub">
-                <mdui-icon-person class="sub-icon"></mdui-icon-person>
-                <span>{{ item.charter }}</span>
-                <template v-if="item.status === 'rendering' && item.id === currentRenderingId">
-                  <span class="render-status">{{ renderProgress.toFixed(1) }}% - {{ renderMsg }}</span>
-                </template>
-                <template v-else-if="item.error">
-                  <span class="error-status" :title="item.error">{{ item.error }}</span>
-                </template>
-              </div>
-            </div>
-            <mdui-chip
-              :variant="item.status === 'pending' ? 'outlined' : 'elevated'"
-              class="status-chip"
-              :class="`status-${item.status}`">
-              {{ t(item.status) }}
-            </mdui-chip>
-            <div class="row-actions">
-              <mdui-button-icon :disabled="!item.chartInfo || item.status === 'rendering'" @click="openEditDialog(item.id)" :title="t('edit')">
-                <mdui-icon-edit--outlined aria-hidden="true"></mdui-icon-edit--outlined>
-                <span class="md-sr-only">{{ t('edit') }}</span>
-              </mdui-button-icon>
-              <mdui-button-icon :disabled="!item.chartInfo || item.status === 'rendering'" @click="previewChart(item.id)" :title="t('preview')">
-                <mdui-icon-play-circle--outlined aria-hidden="true"></mdui-icon-play-circle--outlined>
-                <span class="md-sr-only">{{ t('preview') }}</span>
-              </mdui-button-icon>
-              <mdui-button-icon :disabled="item.status === 'rendering'" @click="removeChart(item.id)" :title="t('close')">
-                <mdui-icon-close aria-hidden="true"></mdui-icon-close>
-                <span class="md-sr-only">{{ t('close') }}</span>
-              </mdui-button-icon>
-            </div>
-          </div>
+          </span>
+
+          <mdui-button-icon
+            v-if="menuCardId === item.id"
+            class="card-delete"
+            :disabled="item.status === 'rendering'"
+            :title="t('delete')"
+            @pointerdown.stop
+            @click.stop="removeChart(item.id)">
+            <mdui-icon-delete--outlined aria-hidden="true"></mdui-icon-delete--outlined>
+            <span class="md-sr-only">{{ t('delete') }}</span>
+          </mdui-button-icon>
+
+          <span class="card-caption">
+            <span class="card-name" :title="item.name">{{ item.name }}</span>
+            <span class="card-meta">
+              {{ item.level }}
+              <template v-if="item.status === 'rendering'"> · {{ Math.round(renderProgress) }}%</template>
+              <template v-else-if="item.status === 'failed'"> · {{ t('failed') }}</template>
+              <template v-else-if="item.status === 'done'"> · {{ t('done') }}</template>
+            </span>
+          </span>
+
+          <span v-if="item.status === 'rendering'" class="card-progress" :style="{ width: `${renderProgress}%` }"></span>
+        </article>
+        </div>
         </div>
       </div>
+
     </div>
+
+      <!-- The page behind the detail view is covered rather than glimpsed: the panel is a
+           card-sized window on a plain surface, so no strip of grid peeks past its edges. -->
+      <Transition name="chart-backdrop">
+        <div
+          v-if="panelOpen && editingChart?.chartInfo"
+          class="chart-backdrop"
+          @click="closeEditDialog"></div>
+      </Transition>
+
+      <!-- A card opened: it unfolds over the grid instead of opening a dialog. -->
+      <Transition name="chart-panel" @after-leave="onPanelClosed">
+        <section
+          v-if="panelOpen && editingChart?.chartInfo"
+          ref="panelRef"
+          class="chart-panel"
+          tabindex="-1"
+          :style="{
+            transformOrigin: panelOrigin,
+            width: panelBox ? `${panelBox.width}px` : undefined,
+            height: panelBox ? `${panelBox.height}px` : undefined,
+          }"
+          role="region"
+          :aria-label="t('chart-info')">
+          <header class="panel-bar">
+            <mdui-button-icon @click="closeEditDialog">
+              <mdui-icon-close aria-hidden="true"></mdui-icon-close>
+              <span class="md-sr-only">{{ t('close') }}</span>
+            </mdui-button-icon>
+            <span class="panel-title">{{ t('chart-info') }}</span>
+            <span class="toolbar-spacer"></span>
+          </header>
+
+          <div class="panel-body">
+            <!-- Same scene the render flow shows, so the batch panel previews the video's
+                 intro rather than a bare image. Text runs are editable in place. -->
+            <div class="panel-preview">
+              <ChartLoadingPreview
+                ref="previewRef"
+                :chart-info="editingChart.chartInfo"
+                :cover-url="covers.get(editingChart.id) ?? null"
+                :aspect="tryParseAspect(editingChart.aspectWidth, editingChart.aspectHeight)" />
+            </div>
+
+            <div class="panel-controls">
+              <div class="aspect-row">
+                <MdTextField v-model="editingChart.aspectWidth" variant="outlined" inputmode="decimal" :label="t('width')" />
+                <span class="aspect-sep">:</span>
+                <MdTextField v-model="editingChart.aspectHeight" variant="outlined" inputmode="decimal" :label="t('height')" />
+              </div>
+              <div class="slider-block">
+                <div class="slider-header">
+                  <span>{{ t('dim') }}</span>
+                  <span class="slider-val">{{ Math.round(editingChart.chartInfo.backgroundDim * 100) }}%</span>
+                </div>
+                <MdSlider v-model="editingChart.chartInfo.backgroundDim" :min="0" :max="1" :step="0.01" :label="t('dim')" />
+              </div>
+              <div class="field-toggle">
+                <span class="field-label">{{ t('hold_cover') }}</span>
+                <MdSwitch v-model="editingChart.chartInfo.HoldPartialCover" :label="t('hold_cover')" />
+              </div>
+
+              <!-- Both actions sit at the foot of the controls, under the thumb that just
+                   finished adjusting them. -->
+              <div class="panel-actions">
+                <mdui-button variant="tonal" @click="previewChart(editingChart.id)">
+                  <mdui-icon-slideshow slot="icon"></mdui-icon-slideshow>
+                  {{ t('demo') }}
+                </mdui-button>
+                <mdui-button variant="filled" @click="saveChartInfo">
+                  <mdui-icon-save slot="icon"></mdui-icon-save>
+                  {{ t('save') }}
+                </mdui-button>
+              </div>
+            </div>
+          </div>
+        </section>
+      </Transition>
+    </div>
+
+    <!-- Footer: search and the render action share one baseline and sit on the page,
+         not on a card. -->
+    <div class="batch-footer">
+      <div class="search-wrap">
+        <mdui-icon-search class="search-icon" aria-hidden="true"></mdui-icon-search>
+        <input
+          v-model="searchQuery"
+          role="searchbox"
+          :placeholder="t('search-placeholder')"
+          :aria-label="t('search-placeholder')"
+          class="search-input" />
+      </div>
+
+      <mdui-chip v-if="isRenderingQueue" variant="elevated" class="rendering-chip">
+        <mdui-circular-progress slot="icon" class="spin-anim"></mdui-circular-progress>
+        {{ t('rendering') }}
+      </mdui-chip>
+      <span v-if="isRenderingQueue && renderMsg" class="dock-status">{{ renderProgress.toFixed(0) }}% · {{ renderMsg }}</span>
+
+      <!-- Split action: the label starts the queue, the caret holds the import and
+           config actions, so the footer carries one control instead of four. -->
+      <div class="render-split">
+        <mdui-button
+          class="split-main"
+          :variant="isRenderingQueue ? 'tonal' : 'filled'"
+          @click="isRenderingQueue ? stopRender() : startRender()">
+          <span>{{ isRenderingQueue ? t('stop-render') : `${t('start-render')} (${selectedCount})` }}</span>
+          <mdui-icon-stop v-if="isRenderingQueue" class="render-icon" aria-hidden="true"></mdui-icon-stop>
+          <mdui-icon-play-arrow v-else class="render-icon" aria-hidden="true"></mdui-icon-play-arrow>
+        </mdui-button>
+
+        <mdui-dropdown placement="top-end" trigger="click">
+          <mdui-button slot="trigger" class="split-caret" :variant="isRenderingQueue ? 'tonal' : 'filled'" :aria-label="t('more-actions')">
+            <mdui-icon-arrow-drop-down aria-hidden="true"></mdui-icon-arrow-drop-down>
+          </mdui-button>
+          <mdui-menu>
+            <mdui-menu-item :disabled="isAddingFiles" @click="addFiles">
+              <mdui-icon-note-add--outlined slot="icon"></mdui-icon-note-add--outlined>
+              {{ t('add-files') }}
+            </mdui-menu-item>
+            <mdui-menu-item :disabled="isAddingFolder" @click="addFolder">
+              <mdui-icon-create-new-folder--outlined slot="icon"></mdui-icon-create-new-folder--outlined>
+              {{ t('add-folder') }}
+            </mdui-menu-item>
+            <mdui-menu-item @click="configDialog = true">
+              <mdui-icon-settings--outlined slot="icon"></mdui-icon-settings--outlined>
+              {{ t('configure') }}
+            </mdui-menu-item>
+          </mdui-menu>
+        </mdui-dropdown>
+      </div>
+    </div>
+
+
+    <!-- Destructive actions ask first, in the app's own dialog. -->
+    <mdui-dialog
+      :open="confirmOpen"
+      role="alertdialog"
+      aria-modal="true"
+      :aria-label="confirmMessage"
+      @close="settleConfirm(false)"
+      class="confirm-dialog">
+      <div class="confirm-body">
+        <mdui-icon-error--outlined class="confirm-icon" aria-hidden="true"></mdui-icon-error--outlined>
+        <span class="confirm-message">{{ confirmMessage }}</span>
+      </div>
+      <div class="confirm-actions">
+        <mdui-button variant="text" @click="settleConfirm(false)">{{ t('cancel') }}</mdui-button>
+        <mdui-button variant="filled" @click="settleConfirm(true)">{{ t('confirm') }}</mdui-button>
+      </div>
+    </mdui-dialog>
 
     <!-- Config Dialog -->
     <mdui-dialog
@@ -684,60 +1213,6 @@ function onHoldCoverChange(e: Event) {
       </div>
       <div class="config-dialog-body">
         <ConfigView ref="configViewRef" />
-      </div>
-    </mdui-dialog>
-
-    <!-- Edit Dialog -->
-    <mdui-dialog
-      :open="editDialog"
-      role="dialog"
-      aria-modal="true"
-      :aria-label="t('chart-info')"
-      v-focus-trap="editDialog"
-      @close="editDialog = false"
-      class="edit-dialog">
-      <div class="dialog-toolbar">
-        <mdui-button-icon @click="editDialog = false">
-          <mdui-icon-close aria-hidden="true"></mdui-icon-close>
-          <span class="md-sr-only">{{ t('close') }}</span>
-        </mdui-button-icon>
-        <span class="dialog-title">{{ t('chart-info') }}</span>
-        <div class="toolbar-spacer"></div>
-        <mdui-button variant="text" @click="saveChartInfo">
-          <mdui-icon-save slot="icon"></mdui-icon-save>
-          {{ t('save') }}
-        </mdui-button>
-      </div>
-      <div class="dialog-body" v-if="editingChart?.chartInfo">
-        <form ref="editForm" class="edit-form" @submit.prevent>
-          <div class="form-grid">
-            <MdTextField v-model="editingChart.chartInfo.name" variant="outlined" required :label="t('chart-name')" />
-            <MdTextField v-model="editingChart.chartInfo.level" variant="outlined" required :label="t('level')" />
-            <MdTextField v-model="editingChart.chartInfo.charter" variant="outlined" required :label="t('charter')" />
-            <MdTextField v-model="editingChart.chartInfo.composer" variant="outlined" :label="t('composer')" />
-            <MdTextField v-model="editingChart.chartInfo.illustrator" variant="outlined" :label="t('illustrator')" />
-          </div>
-          <mdui-divider></mdui-divider>
-          <div class="form-grid">
-            <div class="aspect-row">
-              <MdTextField v-model="editingChart.aspectWidth" variant="outlined" inputmode="decimal" :label="t('width')" />
-              <span class="aspect-sep">:</span>
-              <MdTextField v-model="editingChart.aspectHeight" variant="outlined" inputmode="decimal" :label="t('height')" />
-            </div>
-            <div class="slider-block">
-              <div class="slider-header">
-                <span>{{ t('dim') }}</span>
-                <span class="slider-val">{{ Math.round(editingChart.chartInfo.backgroundDim * 100) }}%</span>
-              </div>
-              <MdSlider v-model="editingChart.chartInfo.backgroundDim" :min="0" :max="1" :step="0.01" :label="t('dim')" />
-            </div>
-            <div class="field-toggle">
-              <span class="field-label">{{ t('hold_cover') }}</span>
-              <MdSwitch v-model="editingChart.chartInfo.HoldPartialCover" :label="t('hold_cover')" />
-            </div>
-            <MdTextField v-model="editingChart.chartInfo.tip" variant="outlined" :label="t('tip')" />
-          </div>
-        </form>
       </div>
     </mdui-dialog>
 
@@ -807,7 +1282,26 @@ function onHoldCoverChange(e: Event) {
 @use './styles/breakpoints' as bp;
 @use './styles/motion' as mo;
 
+.batch-main {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
 .batch-layout {
+  /* This screen reads as a contact sheet, so its corners are tighter than the stock
+     MD3 tokens: pills become soft rectangles and surfaces lose the extra-large sweep.
+     Overriding the tokens here also reaches into mdui's shadow roots. */
+  --mdui-shape-corner-extra-small: 2px;
+  --mdui-shape-corner-small: 4px;
+  --mdui-shape-corner-medium: 6px;
+  --mdui-shape-corner-large: 8px;
+  --mdui-shape-corner-extra-large: 10px;
+  --mdui-shape-corner-full: 8px;
+
+  position: relative;
   display: flex;
   flex-direction: column;
   height: 100vh;
@@ -816,27 +1310,20 @@ function onHoldCoverChange(e: Event) {
   box-sizing: border-box;
 }
 
-/* ===== Header ===== */
-.batch-header {
-  flex-shrink: 0;
-  background-color: rgb(var(--mdui-color-surface-container));
-  border-radius: var(--mdui-shape-corner-extra-large);
-  padding: 14px 18px;
-  margin-bottom: 12px;
-}
-
-.header-row {
+/* ===== Footer: search + render action ===== */
+.batch-footer {
   display: flex;
   align-items: center;
   gap: 12px;
-  flex-wrap: wrap;
+  flex-shrink: 0;
+  padding: 8px 0 0;
 }
 
 .search-wrap {
   position: relative;
-  flex: 1;
-  max-width: 320px;
+  flex: 1 1 auto;
   min-width: 160px;
+  height: 44px;
 }
 
 .search-icon {
@@ -849,10 +1336,13 @@ function onHoldCoverChange(e: Event) {
   font-size: 1.25rem;
 }
 
+/* An outline on the page, not a filled field: the footer carries no card, and the
+   render button beside it is the only solid thing there. */
 .search-input {
   width: 100%;
-  padding: 10px 12px 10px 40px;
-  background-color: rgb(var(--mdui-color-surface-container-high));
+  height: 100%;
+  padding: 0 12px 0 40px;
+  background-color: transparent;
   border: 1px solid rgb(var(--mdui-color-outline-variant));
   border-radius: var(--mdui-shape-corner-full);
   color: rgb(var(--mdui-color-on-surface));
@@ -869,10 +1359,40 @@ function onHoldCoverChange(e: Event) {
   color: rgb(var(--mdui-color-on-surface-variant));
 }
 
-.header-actions {
+/* One pill split in two: the label runs the queue, the caret opens the import and
+   config menu, so the footer holds a single control. */
+.render-split {
   display: flex;
-  gap: 8px;
-  margin-left: auto;
+  align-items: stretch;
+  height: 44px;
+  border-radius: var(--mdui-shape-corner-full);
+  overflow: hidden;
+}
+
+.render-split mdui-button {
+  --shape-corner: 0;
+  height: 100%;
+}
+
+.split-main { padding-inline: 20px; }
+
+.split-caret {
+  min-width: 44px;
+  border-inline-start: 1px solid rgba(var(--mdui-color-on-surface), 0.24);
+}
+
+.render-icon {
+  margin-inline-start: 8px;
+  font-size: 1.125rem;
+}
+
+.dock-status {
+  max-width: 220px;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-size: var(--mdui-typescale-label-medium-size);
+  color: rgb(var(--mdui-color-on-surface-variant));
 }
 
 /* ===== Selection Bar ===== */
@@ -880,7 +1400,8 @@ function onHoldCoverChange(e: Event) {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 4px 8px;
+  /* 4px matches the checkbox inset inside the first card, so the two line up. */
+  padding: 4px;
   flex-shrink: 0;
 }
 
@@ -891,17 +1412,18 @@ function onHoldCoverChange(e: Event) {
 }
 
 .sel-count {
+  white-space: nowrap;
   font-size: var(--mdui-typescale-body-small-size);
   color: rgb(var(--mdui-color-on-surface-variant));
 }
 
-/* ===== Render Bar ===== */
-.render-bar {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  padding: 4px 0;
-  flex-shrink: 0;
+.dock-status {
+  max-width: 220px;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-size: var(--mdui-typescale-label-medium-size);
+  color: rgb(var(--mdui-color-on-surface-variant));
 }
 
 .rendering-chip {
@@ -920,20 +1442,50 @@ function onHoldCoverChange(e: Event) {
 }
 @keyframes spin { 100% { transform: rotate(360deg); } }
 
-/* ===== Chart List ===== */
+/* ===== Chart grid ===== */
 .chart-list {
   flex: 1;
+  min-height: 0;
   overflow: hidden;
   position: relative;
 }
 
-.list-scroll {
+.chart-grid {
   height: 100%;
   overflow-y: auto;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  padding: 4px;
+  overflow-x: hidden;
+  position: relative;
+}
+
+/* The scroll height of the whole sheet lives here; only the rows near the viewport are
+   mounted, and they are shifted into place by `translateY`. */
+.grid-canvas {
+  position: relative;
+  width: 100%;
+}
+
+.grid-window {
+  position: absolute;
+  inset: 0 0 auto;
+  /* The window is moved every scroll frame; promoting it keeps that to a compositor
+     transform instead of a repaint of the whole visible sheet. */
+  will-change: transform;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(160px, 1fr));
+  /* Without an explicit track size the rows share the container's height, and a full
+     library collapses into overlapping strips — the cards keep their own square height
+     and overflow into the scroll area instead. */
+  grid-auto-rows: min-content;
+  /* Cards are a contiguous sheet: no gutters, no radii, no outlines. Separation is the
+     image edge itself, which is how a contact sheet reads. */
+  gap: 0;
+}
+
+/* Paint-select ignores text and keeps the crosshair, so the gesture reads as one motion
+   rather than a series of accidental hovers. */
+.chart-grid.is-drag-selecting {
+  cursor: crosshair;
+  user-select: none;
 }
 
 .empty-state {
@@ -950,123 +1502,251 @@ function onHoldCoverChange(e: Event) {
   color: rgb(var(--mdui-color-outline));
 }
 
-/* ===== Chart Row ===== */
-.chart-row {
+.chart-card {
   position: relative;
-  background-color: rgb(var(--mdui-color-surface-container-low));
-  border-radius: var(--mdui-shape-corner-large);
-  overflow: hidden;
-  /* The list is a fixed-height column flex container, so rows would be squeezed below
-     their content height and `overflow: hidden` would cut the charter line in half —
-     which reads as text bleeding between adjacent cards. Rows keep their natural
-     height; `.list-scroll` already scrolls. */
+  aspect-ratio: 1;
   flex-shrink: 0;
-  @include mo.spatial(box-shadow);
-
-  @include mo.enter-rise(14px);
-  @include mo.stagger(10, 45ms, 40ms);
+  overflow: hidden;
+  background-color: rgb(var(--mdui-color-surface-container-high));
+  cursor: pointer;
+  /* Paint-to-select sweeps across the cards, so nothing inside them may be dragged or
+     selected as text. */
+  user-select: none;
+  /* The card paints its own subtree (artwork + caption + progress); containment keeps a
+     status change from invalidating anything outside it. */
+  contain: layout paint style;
 }
 
-.chart-row:hover {
-  box-shadow: var(--mdui-elevation-level1);
+/* Focus stays inside the tile: an offset ring would paint over the neighbouring card. */
+.chart-card:focus-visible {
+  outline: 2px solid rgb(var(--mdui-color-primary));
+  outline-offset: -2px;
 }
 
-.chart-row.is-failed {
-  border-left: 3px solid rgb(var(--mdui-color-error));
+/* Status without a frame: a broken chart is muted, a rendering one carries the progress
+   bar, and selection is stated by the checkbox alone. */
+.chart-card.is-failed .card-media {
+  filter: grayscale(0.7) brightness(0.72);
 }
 
-.chart-row.is-rendering {
-  border: 1px solid rgb(var(--mdui-color-tertiary));
+/* A resting card shows the illustration `cover`-cropped to its square; the untouched
+   image belongs to the expanded panel. */
+.card-media {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  @include mo.bouncy(transform);
 }
 
-.progress-bg {
+/* Decoded off the main thread and only when the card is near the viewport. `pointer-events`
+   is off so the picture can never become the target of a native image drag — that cancels
+   the pointer stream and broke the sweep-select. */
+.card-image {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+  pointer-events: none;
+  -webkit-user-drag: none;
+}
+
+.chart-card:hover .card-media { transform: scale(1.04); }
+
+.card-media-icon {
+  font-size: 2rem;
+  color: rgba(var(--mdui-color-on-surface-variant), 0.55);
+}
+
+/* Scrim sits under the caption only, so the picture above it stays untouched. */
+.card-veil {
+  position: absolute;
+  inset: auto 0 0;
+  height: 56%;
+  pointer-events: none;
+  background: linear-gradient(to top, rgba(0, 0, 0, 0.74), rgba(0, 0, 0, 0.34) 46%, transparent);
+}
+
+.card-check {
+  position: absolute;
+  top: 4px;
+  inset-inline-start: 4px;
+  display: inline-flex;
+  /* Just the box: no surface behind it. White ink plus a shadow keeps the outline
+     readable over a bright illustration. */
+  --mdui-color-on-surface: 255, 255, 255;
+  filter: drop-shadow(0 1px 1px rgba(0, 0, 0, 0.55));
+}
+
+/* Right-click affordance: bare white glyph over the artwork, fading in rather than
+   popping. The touch target stays 40px even though nothing is drawn around it. */
+.card-delete {
   position: absolute;
   top: 0;
-  left: 0;
-  height: 100%;
-  background: linear-gradient(90deg, rgba(var(--mdui-color-tertiary-container), 0.3), rgba(var(--mdui-color-tertiary-container), 0.6));
-  z-index: 0;
-  /* A determinate progress fill reads as decelerating into its target rather
-     than stopping dead, so it eases out instead of running linear. */
+  inset-inline-end: 0;
+  --mdui-color-on-surface-variant: 255, 255, 255;
+  filter: drop-shadow(0 1px 3px rgba(0, 0, 0, 0.8));
+  animation: card-delete-in var(--app-motion-duration-effects-fast) var(--mdui-motion-easing-standard);
+}
+
+@keyframes card-delete-in {
+  from { opacity: 0; transform: scale(0.82); }
+  to { opacity: 1; transform: none; }
+}
+
+.card-caption {
+  position: absolute;
+  inset: auto 0 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding: 8px 10px;
+  pointer-events: none;
+  color: #fff;
+}
+
+.card-name {
+  font-size: var(--mdui-typescale-title-small-size);
+  font-weight: 500;
+  line-height: 1.25;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.card-meta {
+  font-size: var(--mdui-typescale-label-small-size);
+  color: rgba(255, 255, 255, 0.72);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.card-progress {
+  position: absolute;
+  inset: auto auto 0 0;
+  height: 3px;
+  background-color: rgb(var(--mdui-color-tertiary));
   transition: width var(--app-motion-duration-effects-slow) var(--mdui-motion-easing-standard-decelerate);
 }
 
-.row-content {
-  position: relative;
-  z-index: 1;
-  display: flex;
-  align-items: center;
-  padding: 12px 14px;
-  gap: 12px;
+/* ===== Expanded card ===== */
+.chart-backdrop {
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  background-color: rgb(var(--mdui-color-surface));
 }
 
-.row-info {
-  flex: 1;
-  min-width: 0;
+.chart-backdrop-enter-active,
+.chart-backdrop-leave-active {
+  transition: opacity var(--app-motion-duration-effects-fast) var(--mdui-motion-easing-standard);
+}
+
+.chart-backdrop-enter-from,
+.chart-backdrop-leave-to {
+  opacity: 0;
+}
+
+.chart-panel {
+  position: absolute;
+  inset: 0;
+  /* Card-sized and centred; the backdrop behind it is what hides the page. */
+  margin: auto;
+  z-index: 4;
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  overflow: hidden;
+  /* Square like the cards it grows out of, and no outline: the fill difference and the
+     shadow are what separate it from the grid. */
+  background-color: rgb(var(--mdui-color-surface-container));
+  box-shadow: var(--mdui-elevation-level2);
 }
 
-.row-title {
+.chart-panel:focus-visible {
+  outline: 2px solid rgb(var(--mdui-color-primary));
+  outline-offset: 2px;
+}
+
+/* Grows out of the card that was clicked — `transform-origin` is set per card — and
+   collapses back toward it. Slow on the way out, because this is a whole surface
+   taking over the grid; quick on the way back. */
+.chart-panel-enter-active {
+  transition:
+    opacity var(--app-motion-duration-effects-fast) var(--mdui-motion-easing-standard),
+    transform var(--app-motion-duration-spatial-slow) var(--app-motion-spring-spatial-default, var(--mdui-motion-easing-emphasized-decelerate));
+}
+
+.chart-panel-leave-active {
+  transition:
+    opacity var(--app-motion-duration-effects-fast) var(--mdui-motion-easing-standard),
+    transform var(--app-motion-duration-spatial-fast) var(--mdui-motion-easing-standard-accelerate);
+}
+
+.chart-panel-enter-from { opacity: 0; transform: scale(0.16); }
+.chart-panel-leave-to { opacity: 0; transform: scale(0.92); }
+
+.panel-bar {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 4px;
+  flex-shrink: 0;
+  height: 52px;
+  padding: 0 12px 0 8px;
+  border-bottom: 1px solid rgb(var(--mdui-color-outline-variant));
 }
 
-.row-name {
+.panel-title {
+  padding-inline-start: 4px;
   font-size: var(--mdui-typescale-title-medium-size);
   font-weight: var(--mdui-typescale-title-medium-weight);
   color: rgb(var(--mdui-color-on-surface));
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
 }
 
-.level-chip {
-  --shape-corner: var(--mdui-shape-corner-small);
-  flex-shrink: 0;
-}
-
-.row-sub {
+.panel-body {
+  flex: 1;
+  min-height: 0;
   display: flex;
-  align-items: center;
-  gap: 6px;
-  font-size: var(--mdui-typescale-body-small-size);
-  color: rgb(var(--mdui-color-on-surface-variant));
 }
 
-.sub-icon {
-  font-size: 1rem;
-}
-
-.render-status {
-  color: rgb(var(--mdui-color-primary));
-  font-weight: 500;
-}
-
-.error-status {
-  color: rgb(var(--mdui-color-error));
-  max-width: 200px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.status-chip {
-  flex-shrink: 0;
-  --shape-corner: var(--mdui-shape-corner-full);
-}
-
-.status-pending { color: rgb(var(--mdui-color-tertiary)); }
-.status-rendering { color: rgb(var(--mdui-color-primary)); }
-.status-done { color: rgb(var(--mdui-color-success)); }
-.status-failed { color: rgb(var(--mdui-color-error)); }
-
-.row-actions {
+/* The scene is black-framed by its own artwork, so the area around it only needs to be
+   dark enough not to compete with it. */
+.panel-preview {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
   display: flex;
-  gap: 2px;
-  flex-shrink: 0;
+  /* No padding: the panel is the card's size, so the scene runs edge to edge. */
+  padding: 0;
+  background-color: rgb(var(--mdui-color-surface-container-lowest));
+}
+
+.panel-controls {
+  flex: 0 0 300px;
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+  /* No right gutter: the action row below has to line up with the render button in the
+     footer, which sits flush against the same page edge. The fields keep their own. */
+  padding: 20px 0 16px 20px;
+  overflow-y: auto;
+}
+
+.panel-controls > :not(.panel-actions) {
+  margin-inline-end: 20px;
+}
+
+.panel-actions {
+  display: flex;
+  gap: 8px;
+  margin-top: auto;
+  padding-top: 8px;
+}
+
+.panel-actions mdui-button {
+  flex: 1 1 0;
+  min-width: 0;
 }
 
 /* ===== Dialogs ===== */
@@ -1083,7 +1763,6 @@ function onHoldCoverChange(e: Event) {
   overflow: hidden;
 }
 
-.edit-dialog::part(panel),
 .bulk-edit-dialog::part(panel) {
   max-width: min(600px, 90vw);
 }
@@ -1126,13 +1805,38 @@ function onHoldCoverChange(e: Event) {
   overflow-y: auto;
 }
 
-/* ===== Form ===== */
-.edit-form {
-  display: flex;
-  flex-direction: column;
-  gap: 20px;
+/* ===== Confirmation ===== */
+.confirm-dialog::part(panel) {
+  max-width: min(420px, 90vw);
 }
 
+.confirm-body {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 24px 24px 4px;
+  color: rgb(var(--mdui-color-on-surface));
+}
+
+.confirm-icon {
+  flex-shrink: 0;
+  font-size: 1.5rem;
+  color: rgb(var(--mdui-color-error));
+}
+
+.confirm-message {
+  font-size: var(--mdui-typescale-body-medium-size);
+  line-height: 1.5;
+}
+
+.confirm-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 12px 16px 16px;
+}
+
+/* ===== Form ===== */
 .form-grid {
   display: flex;
   flex-direction: column;
@@ -1202,7 +1906,21 @@ function onHoldCoverChange(e: Event) {
 /* ===== Responsive ===== */
 @include bp.below-expanded {
   .batch-layout { padding: 12px; }
-  .header-actions { flex-wrap: wrap; }
-  .btn-label { display: none; }
+  .batch-footer { flex-wrap: wrap; }
+  .search-wrap { flex: 1 1 100%; }
+
+  /* Stacked, the scene takes the top band and the controls sit under it. */
+  .panel-body { flex-direction: column; }
+  .panel-preview { flex: 1 1 auto; padding: 0; }
+  .panel-controls {
+    flex: 0 0 auto;
+    flex-direction: row;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 12px 20px;
+    padding: 12px 16px;
+  }
+
+  .dock-status { display: none; }
 }
 </style>
