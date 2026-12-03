@@ -245,23 +245,48 @@ struct FramePipeline {
     write_max_ns: AtomicU64,
 }
 
+const V_NV: [&str; 3] = ["h264_nvenc", "hevc_nvenc", "av1_nvenc"];
+const V_QSV: [&str; 3] = ["h264_qsv", "hevc_qsv", "av1_qsv"];
+const V_AMF: [&str; 3] = ["h264_amf", "hevc_amf", "av1_amf"];
+const V_VK: [&str; 3] = ["h264_vulkan", "hevc_vulkan", "av1_vulkan"];
+const V_CUVID: [&str; 3] = ["h264_cuvid", "hevc_cuvid", "av1_cuvid"];
+const ENCODER_NAMES: [&str; 16] = [
+    "h264_nvenc",
+    "hevc_nvenc",
+    "av1_nvenc",
+    "h264_qsv",
+    "hevc_qsv",
+    "av1_qsv",
+    "h264_amf",
+    "hevc_amf",
+    "av1_amf",
+    "h264_vulkan",
+    "hevc_vulkan",
+    "av1_vulkan",
+    "h264_cuvid",
+    "hevc_cuvid",
+    "av1_cuvid",
+    "libsvtav1",
+];
+
+#[derive(Clone, Copy, Default)]
 struct EncoderAvailability {
-    h264_nvenc: bool,
-    hevc_nvenc: bool,
-    h264_qsv: bool,
-    hevc_qsv: bool,
-    h264_amf: bool,
-    hevc_amf: bool,
-    av1_nvenc: bool,
-    av1_amf: bool,
-    av1_qsv: bool,
-    h264_cuvid: bool,
-    hevc_cuvid: bool,
-    av1_cuvid: bool,
-    h264_vulkan: bool,
-    hevc_vulkan: bool,
-    av1_vulkan: bool,
-    av1_svt: bool,
+    avail: [bool; ENCODER_NAMES.len()],
+}
+
+impl EncoderAvailability {
+    fn get(&self, name: &str) -> bool {
+        ENCODER_NAMES
+            .iter()
+            .position(|&n| n == name)
+            .map_or(false, |i| self.avail[i])
+    }
+
+    fn set(&mut self, name: &str, ok: bool) {
+        if let Some(i) = ENCODER_NAMES.iter().position(|&n| n == name) {
+            self.avail[i] = ok;
+        }
+    }
 }
 
 #[cfg(target_os = "windows")]
@@ -269,55 +294,29 @@ mod hw_detect {
     use std::path::Path;
     use winreg::{enums::HKEY_LOCAL_MACHINE, RegKey};
 
-    pub fn detect_nvidia() -> bool {
-        use std::process::Command;
-        use winreg::enums::HKEY_LOCAL_MACHINE;
-        use winreg::RegKey;
-        use std::path::Path;
+    fn has_provider(class: &str, needle: &str) -> bool {
+        let Ok(key) = RegKey::predef(HKEY_LOCAL_MACHINE)
+            .open_subkey(format!(r"SYSTEM\CurrentControlSet\Control\Class\{class}"))
+        else {
+            return false;
+        };
+        key.enum_keys().filter_map(|x| x.ok()).any(|name| {
+            key.open_subkey(name)
+                .ok()
+                .and_then(|k| k.get_value::<String, _>("ProviderName").ok())
+                .map_or(false, |p| p.to_lowercase().contains(needle))
+        })
+    }
 
-        if let Ok(key) = RegKey::predef(HKEY_LOCAL_MACHINE)
-            .open_subkey(r"SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}")
-        {
-            for subkey_name in key.enum_keys().filter_map(|x| x.ok()) {
-                if let Ok(subkey) = key.open_subkey(&subkey_name) {
-                    if let Ok(provider) = subkey.get_value::<String, _>("ProviderName") {
-                        if provider.to_lowercase().contains("nvidia") {
-                            return true;
-                        }
-                    }
-                }
-            }
-        }
-        if Path::new(r"C:\Windows\System32\nvcuda.dll").exists() {
-            return true;
-        }
-        Command::new("nvidia-smi").output().is_ok()
+    pub fn detect_nvidia() -> bool {
+        has_provider("{4d36e968-e325-11ce-bfc1-08002be10318}", "nvidia")
+            || Path::new(r"C:\Windows\System32\nvcuda.dll").exists()
+            || std::process::Command::new("nvidia-smi").output().is_ok()
     }
 
     pub fn detect_intel_qsv() -> bool {
-        let mut found = false;
-        let classes = [
-            "{4d36e968-e325-11ce-bfc1-08002be10318}",
-            "{4d36e97d-e325-11ce-bfc1-08002be10318}",
-        ];
-
-        for class in classes {
-            if let Ok(key) = RegKey::predef(HKEY_LOCAL_MACHINE)
-                .open_subkey(format!(r"SYSTEM\CurrentControlSet\Control\Class\{}", class))
-            {
-                for subkey in key.enum_keys().filter_map(|x| x.ok()) {
-                    if let Ok(subkey) = key.open_subkey(subkey) {
-                        if let Ok(provider) = subkey.get_value::<String, _>("ProviderName") {
-                            if provider.contains("Intel") {
-                                found = true;
-                                break;
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        found
+        has_provider("{4d36e968-e325-11ce-bfc1-08002be10318}", "intel")
+            || has_provider("{4d36e97d-e325-11ce-bfc1-08002be10318}", "intel")
     }
 
     pub fn detect_amd() -> bool {
@@ -333,26 +332,24 @@ mod hw_detect {
 #[cfg(target_os = "linux")]
 mod hw_detect {
     use std::path::Path;
-    use std::process::Command;
+
+    fn vainfo_contains(needle: &str) -> bool {
+        std::process::Command::new("vainfo")
+            .output()
+            .map(|out| String::from_utf8_lossy(&out.stdout).contains(needle))
+            .unwrap_or(false)
+    }
 
     pub fn detect_nvidia() -> bool {
-        Path::new("/dev/nvidia0").exists() || Command::new("nvidia-smi").status().is_ok()
+        Path::new("/dev/nvidia0").exists() || std::process::Command::new("nvidia-smi").status().is_ok()
     }
 
     pub fn detect_intel_qsv() -> bool {
-        Path::new("/dev/dri/renderD128").exists()
-            && Command::new("vainfo")
-            .output()
-            .map(|out| String::from_utf8_lossy(&out.stdout).contains("VAProfileH264"))
-            .unwrap_or(false)
+        Path::new("/dev/dri/renderD128").exists() && vainfo_contains("VAProfileH264")
     }
 
     pub fn detect_amd() -> bool {
-        Path::new("/dev/kfd").exists()
-            && Command::new("vainfo")
-            .output()
-            .map(|out| String::from_utf8_lossy(&out.stdout).contains("AMD"))
-            .unwrap_or(false)
+        Path::new("/dev/kfd").exists() && vainfo_contains("AMD")
     }
 
     pub fn detect_vulkan() -> bool {
@@ -364,34 +361,28 @@ mod hw_detect {
 
 #[cfg(target_os = "macos")]
 mod hw_detect {
-    use std::process::Command;
+    fn profiler_contains(needle: &str) -> bool {
+        std::process::Command::new("system_profiler")
+            .args(["SPDisplaysDataType"])
+            .output()
+            .map(|out| String::from_utf8_lossy(&out.stdout).contains(needle))
+            .unwrap_or(false)
+    }
 
     pub fn detect_nvidia() -> bool {
-        Command::new("system_profiler")
-            .args(&["SPDisplaysDataType"])
-            .output()
-            .map(|out| String::from_utf8_lossy(&out.stdout).contains("NVIDIA"))
-            .unwrap_or(false)
+        profiler_contains("NVIDIA")
     }
 
     pub fn detect_intel_qsv() -> bool {
-        Command::new("system_profiler")
-            .args(&["SPDisplaysDataType"])
-            .output()
-            .map(|out| String::from_utf8_lossy(&out.stdout).contains("Intel"))
-            .unwrap_or(false)
+        profiler_contains("Intel")
     }
 
     pub fn detect_amd() -> bool {
-        Command::new("system_profiler")
-            .args(&["SPDisplaysDataType"])
-            .output()
-            .map(|out| String::from_utf8_lossy(&out.stdout).contains("AMD"))
-            .unwrap_or(false)
+        profiler_contains("AMD")
     }
 
     pub fn detect_vulkan() -> bool {
-        Command::new("sh")
+        std::process::Command::new("sh")
             .arg("-c")
             .arg("ls /usr/local/lib/libMoltenVK.dylib 2>/dev/null || ls /opt/homebrew/lib/libMoltenVK.dylib 2>/dev/null || ls ~/Library/Frameworks/libMoltenVK.dylib 2>/dev/null")
             .status()
@@ -437,29 +428,11 @@ pub(crate) fn cmd_hidden(program: impl AsRef<OsStr>) -> Command {
 }
 
 /// Bind a loopback TCP listener for the raw video input.
-pub fn drain_stderr<R>(mut stderr: R) -> std::thread::JoinHandle<String>where
+pub fn drain_stderr<R>(stderr: R) -> std::thread::JoinHandle<String>
+where
     R: std::io::Read + Send + 'static,
 {
-    const LIMIT: usize = 64 * 1024;
-    std::thread::Builder::new()
-        .name("ffmpeg-stderr".to_owned())
-        .spawn(move || {
-            let mut collected: Vec<u8> = Vec::new();
-            let mut buf = [0u8; 8192];
-            loop {
-                match stderr.read(&mut buf) {
-                    Ok(0) | Err(_) => break,
-                    Ok(n) => {
-                        if collected.len() < LIMIT {
-                            let room = LIMIT - collected.len();
-                            collected.extend_from_slice(&buf[..n.min(room)]);
-                        }
-                    }
-                }
-            }
-            String::from_utf8_lossy(&collected).into_owned()
-        })
-        .expect("failed to spawn ffmpeg stderr reader")
+    drain_stderr_with_progress(stderr, std::sync::Arc::new(AtomicU64::new(0)))
 }
 
 pub fn drain_stderr_with_progress<R>(
@@ -486,10 +459,10 @@ where
                                 line.push(b);
                                 continue;
                             }
-                            if let Some(n) = parse_progress_u64(&line, "frame=") {
-                                frames_written.store(n, Ordering::Relaxed);
+                            if let Some(n) = parse_progress(&line, "frame=") {
+                                frames_written.store(n as u64, Ordering::Relaxed);
                             }
-                            if let Some(fps) = parse_progress_fps(&line) {
+                            if let Some(fps) = parse_progress(&line, "fps=") {
                                 if fps > 0.0 && fps != last_sent {
                                     last_sent = fps;
                                     crate::ipc::client::send(IPCEvent::EncoderFps(fps));
@@ -509,30 +482,15 @@ where
         .expect("failed to spawn ffmpeg progress reader")
 }
 
-fn parse_progress_fps(line: &[u8]) -> Option<f64> {
+fn parse_progress(line: &[u8], key: &str) -> Option<f64> {
     let text = std::str::from_utf8(line).ok()?;
-    let rest = text.strip_prefix("fps=")?;
-    let digits: String = rest
+    let digits: String = text
+        .strip_prefix(key)?
         .trim_start()
         .chars()
         .take_while(|c| c.is_ascii_digit() || *c == '.')
         .collect();
-    if digits.is_empty() {
-        None
-    } else {
-        digits.parse().ok()
-    }
-}
-
-fn parse_progress_u64(line: &[u8], key: &str) -> Option<u64> {
-    let text = std::str::from_utf8(line).ok()?;
-    let rest = text.strip_prefix(key)?;
-    let digits: String = rest
-        .trim_start()
-        .chars()
-        .take_while(|c| c.is_ascii_digit())
-        .collect();
-    if digits.is_empty() { None } else { digits.parse().ok() }
+    digits.parse().ok()
 }
 
 fn is_progress_line(line: &[u8]) -> bool {
@@ -585,11 +543,7 @@ pub fn find_ffmpeg() -> Result<Option<String>> {
     }
 
     eprintln!("Failed to find global ffmpeg. Using bundled ffmpeg");
-    Ok(if test(&bundled_ffmpeg) {
-        Some(bundled_ffmpeg.to_string_lossy().into_owned())
-    } else {
-        None
-    })
+    Ok(None)
 }
 
 
@@ -695,6 +649,32 @@ struct Nv12Pipe {
     frame_bytes: usize,
     pending: [Option<(u64, usize)>; 2],
     current_read: Option<usize>,
+}
+
+fn finish_nv12_pending(
+    pipe: &mut Nv12Pipe,
+    pipeline: &FramePipeline,
+    slot: usize,
+    copy_time: &mut f64,
+) -> Result<f64> {
+    let Some((_index, read_slot)) = pipe.pending[slot].take() else {
+        return Ok(0.0);
+    };
+    let acquire_start = Instant::now();
+    let buf = pipeline.acquire_buf()?;
+    let pool_wait = acquire_start.elapsed().as_secs_f64();
+    let src = unsafe {
+        std::slice::from_raw_parts(pipe.ptrs[read_slot] as *const u8, pipe.frame_bytes)
+    };
+    let dst = unsafe {
+        std::slice::from_raw_parts_mut(pipeline.pool_addrs[buf] as *mut u8, pipe.frame_bytes)
+    };
+    let copy_start = Instant::now();
+    dst.copy_from_slice(src);
+    *copy_time += copy_start.elapsed().as_secs_f64();
+    pipe.free.push_back(read_slot);
+    pipeline.push_job(buf);
+    Ok(pool_wait)
 }
 
 impl FramePipeline {
@@ -952,13 +932,6 @@ pub async fn main() -> Result<()> {
     let frame_duration = 1.0 / fps_f64;
     let audio_delay = params.config.audio_delay_frames as f64 * frame_duration;
 
-    //info!("=== Audio/Video Sync Configuration ===");
-    //info!("  Audio delay: {} frames", params.config.audio_delay_frames);
-    //info!("  Audio delay: {:.6} seconds", audio_delay);
-    //info!("  Frame duration: {:.6}s @ {}fps", frame_duration, params.config.fps);
-    //info!("  Sample delay: {} samples @ {}Hz", (audio_delay * sample_rate_f64).round() as i64, sample_rate);
-    //info!("======================================");
-
     let audio_buffer_length = video_length + audio_delay.abs();
     let mut output = vec![0.0_f32; (audio_buffer_length * sample_rate_f64).ceil() as usize * 2];
     
@@ -970,8 +943,6 @@ pub async fn main() -> Result<()> {
         let start_time = Instant::now();
         let original_pos = O - chart.offset.min(0.) as f64;
         let pos = original_pos + audio_delay;
-
-        //info!("Music mixing: original_pos={:.6}s, delayed_pos={:.6}s", original_pos, pos);
 
         let start_index = (pos * sample_rate_f64).round() as usize * 2;
         let ratio = 1.0 / sample_rate_f64;
@@ -1026,8 +997,6 @@ pub async fn main() -> Result<()> {
 
         let offset_f64 = offset as f64;
         let o_offset = O + offset_f64 + audio_delay;
-
-        //info!("SFX mixing: offset={:.6}s (includes {:.6}s delay)", o_offset, audio_delay);
 
         let sfx_lut =
         [
@@ -1279,7 +1248,6 @@ pub async fn main() -> Result<()> {
         bail!("failed to enable the Vulkan offscreen video mode");
     }
     mark!("offscreen/readback setup");
-    //static MSAA: AtomicBool = AtomicBool::new(false);
     let player = build_player(&params.config).await?;
     let mut main = Main::new(
         Box::new(
@@ -1385,114 +1353,56 @@ pub async fn main() -> Result<()> {
         matches!(cmd.output(), Ok(out) if out.status.success())
     }
 
-    let hw_detected = EncoderAvailability {
-        h264_nvenc: params.config.hardware_accel && hw_detect::detect_nvidia(),
-        hevc_nvenc: params.config.hardware_accel
-            && params.config.video_codec == "hevc"
-            && hw_detect::detect_nvidia(),
-        h264_qsv: params.config.hardware_accel && hw_detect::detect_intel_qsv(),
-        hevc_qsv: params.config.hardware_accel
-            && params.config.video_codec == "hevc"
-            && hw_detect::detect_intel_qsv(),
-        h264_amf: params.config.hardware_accel && hw_detect::detect_amd(),
-        hevc_amf: params.config.hardware_accel && params.config.video_codec == "hevc" && hw_detect::detect_amd(),
-        h264_cuvid: params.config.hardware_accel && hw_detect::detect_nvidia(),
-        hevc_cuvid: params.config.hardware_accel && params.config.video_codec == "hevc" && hw_detect::detect_nvidia(),
-        av1_cuvid: params.config.hardware_accel && params.config.video_codec == "av1" && hw_detect::detect_nvidia(),
-        av1_nvenc: params.config.hardware_accel
-            && params.config.video_codec == "av1"
-            && hw_detect::detect_nvidia(),
-        av1_qsv: params.config.hardware_accel
-            && params.config.video_codec == "av1"
-            && hw_detect::detect_intel_qsv(),
-        av1_amf: params.config.hardware_accel
-            && params.config.video_codec == "av1"
-            && hw_detect::detect_amd(),
-        h264_vulkan: params.config.hardware_accel && hw_detect::detect_vulkan(),
-        hevc_vulkan: params.config.hardware_accel
-            && params.config.video_codec == "hevc"
-            && hw_detect::detect_vulkan(),
-        av1_vulkan: params.config.hardware_accel
-            && params.config.video_codec == "av1"
-            && hw_detect::detect_vulkan(),
-        av1_svt: false,
-    };
-
-    let hw_errors = Vec::new();
-
-    let mut encoder_availability = EncoderAvailability {
-        h264_nvenc: false,hevc_nvenc: false,av1_nvenc: false,
-        h264_qsv: false,hevc_qsv: false,av1_qsv: false,
-        h264_amf: false,hevc_amf: false,av1_amf: false,
-        h264_cuvid: false,hevc_cuvid: false,av1_cuvid: false,
-        h264_vulkan: false,hevc_vulkan: false,av1_vulkan: false,
-        av1_svt: false,
-    };
-
-    fn set_avail(a: &mut EncoderAvailability, name: &str, ok: bool) {
-        match name {
-            "h264_nvenc" => a.h264_nvenc = ok,
-            "hevc_nvenc" => a.hevc_nvenc = ok,
-            "av1_nvenc" => a.av1_nvenc = ok,
-            "h264_qsv" => a.h264_qsv = ok,
-            "hevc_qsv" => a.hevc_qsv = ok,
-            "av1_qsv" => a.av1_qsv = ok,
-            "h264_amf" => a.h264_amf = ok,
-            "hevc_amf" => a.hevc_amf = ok,
-            "av1_amf" => a.av1_amf = ok,
-            "h264_vulkan" => a.h264_vulkan = ok,
-            "hevc_vulkan" => a.hevc_vulkan = ok,
-            "av1_vulkan" => a.av1_vulkan = ok,
-            "libsvtav1" => a.av1_svt = ok,
-            _ => {}
+    let mut hw_detected = EncoderAvailability::default();
+    if params.config.hardware_accel {
+        let nv = hw_detect::detect_nvidia();
+        let qsv = hw_detect::detect_intel_qsv();
+        let amf = hw_detect::detect_amd();
+        let vk = hw_detect::detect_vulkan();
+        let codec = params.config.video_codec.as_str();
+        for (i, c) in ["h264", "hevc", "av1"].iter().enumerate() {
+            let on = i == 0 || codec == *c;
+            hw_detected.set(V_NV[i], on && nv);
+            hw_detected.set(V_QSV[i], on && qsv);
+            hw_detected.set(V_AMF[i], on && amf);
+            hw_detected.set(V_VK[i], on && vk);
+            hw_detected.set(V_CUVID[i], on && nv);
         }
     }
+
+    let mut encoder_availability = EncoderAvailability::default();
+    let mut hw_errors: Vec<String> = Vec::new();
 
     let codec_idx = match params.config.video_codec.as_str() {
         "hevc" => 1usize,
         "av1" => 2,
         _ => 0,
     };
-    const V_NV: [&str; 3] = ["h264_nvenc", "hevc_nvenc", "av1_nvenc"];
-    const V_QSV: [&str; 3] = ["h264_qsv", "hevc_qsv", "av1_qsv"];
-    const V_AMF: [&str; 3] = ["h264_amf", "hevc_amf", "av1_amf"];
-    const V_VK: [&str; 3] = ["h264_vulkan", "hevc_vulkan", "av1_vulkan"];
-    let vendor_detected = |first: &str| -> bool {
-        match first {
-            "h264_nvenc" => hw_detected.h264_nvenc,
-            "h264_qsv" => hw_detected.h264_qsv,
-            "h264_amf" => hw_detected.h264_amf,
-            _ => hw_detected.h264_vulkan,
-        }
+    let vendor_groups = [V_NV, V_QSV, V_AMF, V_VK];
+    let vendor_order: &[usize] = match params.config.encoder.as_str() {
+        "cpu" => &[],
+        "amf" => &[2, 0, 1, 3],
+        "qsv" => &[1, 0, 2, 3],
+        "vulkan" => &[3, 0, 1, 2],
+        _ => &[0, 1, 2, 3],
     };
-    let vendors: Vec<[&str; 3]> = match params.config.encoder.as_str() {
-        "cpu" => vec![],
-        "amf" => vec![V_AMF, V_NV, V_QSV, V_VK],
-        "qsv" => vec![V_QSV, V_NV, V_AMF, V_VK],
-        "vulkan" => vec![V_VK, V_NV, V_QSV, V_AMF],
-        _ => vec![V_NV, V_QSV, V_AMF, V_VK],
-    };
-    let mut hw_errors: Vec<String> = hw_errors;
-    for v in vendors {
+    for &gi in vendor_order {
         // The built-in Vulkan encoder produces the stream itself; probing
         // ffmpeg's encoders would only mislabel the run and waste ~0.5s.
         if vulkan_video {
             break;
         }
-        if !vendor_detected(v[0]) {
+        let group = vendor_groups[gi];
+        if !hw_detected.get(group[0]) {
             continue;
         }
-        let names: Vec<&str> = v.iter().copied().filter(|n| !n.trim().is_empty()).collect();
-        let handles: Vec<_> = names
+        let handles: Vec<_> = group
             .iter()
-            .map(|name| {
-                let name = name.to_string();
+            .map(|&name| {
                 let ff = ffmpeg.clone();
                 std::thread::spawn(move || {
-                    let (ok, err) = match test_encoder(ff.as_ref(), &name) {
-                        Ok((ok, err)) => (ok, err),
-                        Err(e) => (false, format!("test error: {e}")),
-                    };
+                    let (ok, err) = test_encoder(Path::new(&ff), name)
+                        .unwrap_or_else(|e| (false, format!("test error: {e}")));
                     (name, ok, err)
                 })
             })
@@ -1501,10 +1411,8 @@ pub async fn main() -> Result<()> {
         for handle in handles {
             match handle.join() {
                 Ok((name, ok, err)) => {
-                    if ok && name == v[codec_idx] {
-                        ok_for_codec = true;
-                    }
-                    set_avail(&mut encoder_availability, &name, ok);
+                    ok_for_codec |= ok && name == group[codec_idx];
+                    encoder_availability.set(name, ok);
                     if !ok {
                         hw_errors.push(format!("{} test failed:\n{}", name, err.trim()));
                     }
@@ -1514,134 +1422,98 @@ pub async fn main() -> Result<()> {
         }
         if ok_for_codec { break; }
     }
-    if params.config.video_codec == "av1" && !vulkan_video {
-        match test_encoder(ffmpeg.as_ref(), "libsvtav1") {
-            Ok((ok, err)) => {
-                encoder_availability.av1_svt = ok;
-                if !ok {
-                    hw_errors.push(format!("libsvtav1 test failed:\n{}", err.trim()));
-                }
-            }
-            Err(e) => hw_errors.push(format!("libsvtav1 test error: {e}")),
-        }
-    }
 
     // This will be a future feature (cuvid)
-    let cuvid_to_test = [
-        ("h264_cuvid", hw_detected.h264_cuvid, &mut encoder_availability.h264_cuvid),
-        ("hevc_cuvid", hw_detected.hevc_cuvid, &mut encoder_availability.hevc_cuvid),
-        ("av1_cuvid", hw_detected.av1_cuvid, &mut encoder_availability.av1_cuvid),
-    ];
-
-    for (name, detected, availability_flag) in cuvid_to_test {
-        if detected && !vulkan_video {
-            let (encoder_name, container_format) = if name == "h264_cuvid" {
-                ("libx264", "mpegts")
-            } else if name == "hevc_cuvid" {
-                ("libx265", "mpegts")
-            } else {
-                ("libsvtav1", "matroska")
-            };
-
-            let mut encode_cmd = Command::new(&ffmpeg);
-            encode_cmd.args(&[
-                "-f", "lavfi",
-                "-i", "testsrc=duration=1:size=320x240:rate=30",
-                "-vf", "format=yuv420p",
-                "-c:v", encoder_name,
-                "-t", "0.5",
-                "-f", container_format,
-                "-"
-            ])
-                .stdout(Stdio::piped())
-                .stderr(Stdio::null());
-
-            let mut decode_cmd = Command::new(&ffmpeg);
-            decode_cmd.args(&[
-                "-hwaccel", "cuvid",
-                "-hwaccel_device", "0",
-                "-c:v", name,
-                "-f", container_format,
-                "-i", "-",
-                "-f", "null",
-                "-"
-            ])
-                .stdin(Stdio::piped())
-                .stdout(Stdio::null())
-                .stderr(Stdio::piped());
-
-            let mut encoded = match encode_cmd.spawn() {
-                Ok(child) => child,
-                Err(e) => {
-                    *availability_flag = false;
-                    hw_errors.push(format!("{} test encode setup failed: {}", name, e));
-                    continue;
-                }
-            };
-
-            decode_cmd.stdin(encoded.stdout.unwrap());
-
-            match decode_cmd.output() {
-                Ok(output) => {
-                    *availability_flag = output.status.success();
-                    if !output.status.success() {
-                        let mut enc_err = String::new();
-                        if let Some(mut e) = encoded.stderr.take() {
-                            let _ = std::io::Read::read_to_string(&mut e, &mut enc_err);
-                        }
-                        let stderr = String::from_utf8_lossy(&output.stderr);
-                        hw_errors.push(format!(
-                            "{} decode test failed (code {}):\n{}{}",
-                            name,
-                            output.status.code().unwrap_or(-1),
-                            stderr.trim(),
-                            if enc_err.trim().is_empty() {
-                                String::new()
-                            } else {
-                                format!("\n[encoder side]\n{}", enc_err.trim())
-                            }
-                        ));
-                    }
-                }
-                Err(e) => {
-                    *availability_flag = false;
-                    hw_errors.push(format!("{} decode test execution failed: {}", name, e));
-                }
-            }
+    for name in V_CUVID {
+        if !hw_detected.get(name) || vulkan_video {
+            continue;
         }
+        let (encoder_name, container_format) = if name == "h264_cuvid" {
+            ("libx264", "mpegts")
+        } else if name == "hevc_cuvid" {
+            ("libx265", "mpegts")
+        } else {
+            ("libsvtav1", "matroska")
+        };
+
+        let mut encode_cmd = Command::new(&ffmpeg);
+        encode_cmd.args(&[
+            "-f", "lavfi",
+            "-i", "testsrc=duration=1:size=320x240:rate=30",
+            "-vf", "format=yuv420p",
+            "-c:v", encoder_name,
+            "-t", "0.5",
+            "-f", container_format,
+            "-"
+        ])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null());
+
+        let mut decode_cmd = Command::new(&ffmpeg);
+        decode_cmd.args(&[
+            "-hwaccel", "cuvid",
+            "-hwaccel_device", "0",
+            "-c:v", name,
+            "-f", container_format,
+            "-i", "-",
+            "-f", "null",
+            "-"
+        ])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped());
+
+        let mut encoded = match encode_cmd.spawn() {
+            Ok(child) => child,
+            Err(e) => {
+                hw_errors.push(format!("{} test encode setup failed: {}", name, e));
+                continue;
+            }
+        };
+
+        decode_cmd.stdin(encoded.stdout.unwrap());
+
+        let ok = match decode_cmd.output() {
+            Ok(output) => {
+                if !output.status.success() {
+                    let mut enc_err = String::new();
+                    if let Some(mut e) = encoded.stderr.take() {
+                        let _ = std::io::Read::read_to_string(&mut e, &mut enc_err);
+                    }
+                    let stderr = String::from_utf8_lossy(&output.stderr);
+                    hw_errors.push(format!(
+                        "{} decode test failed (code {}):\n{}{}",
+                        name,
+                        output.status.code().unwrap_or(-1),
+                        stderr.trim(),
+                        if enc_err.trim().is_empty() {
+                            String::new()
+                        } else {
+                            format!("\n[encoder side]\n{}", enc_err.trim())
+                        }
+                    ));
+                }
+                output.status.success()
+            }
+            Err(e) => {
+                hw_errors.push(format!("{} decode test execution failed: {}", name, e));
+                false
+            }
+        };
+        encoder_availability.set(name, ok);
     }
     if !vulkan_video {
         if let Ok((ok, err)) = test_encoder(ffmpeg.as_ref(), "libsvtav1") {
-            encoder_availability.av1_svt = ok;
+            encoder_availability.set("libsvtav1", ok);
             if !ok {
-                hw_errors.push(format!("libsvtav1 test failed:
-{}", err.trim()));
+                hw_errors.push(format!("libsvtav1 test failed:\n{}", err.trim()));
             }
         }
     }
 
-    let mut dummy_flag = false;
     let encoder_type = params.config.encoder.as_str();
-    let any_vendor_hw = match params.config.video_codec.as_str() {
-        "hevc" => {
-            encoder_availability.hevc_nvenc
-                || encoder_availability.hevc_qsv
-                || encoder_availability.hevc_amf
-                || encoder_availability.hevc_vulkan
-        }
-        "av1" => {
-            encoder_availability.av1_nvenc
-                || encoder_availability.av1_qsv
-                || encoder_availability.av1_amf
-                || encoder_availability.av1_vulkan
-        }
-        _ => {
-            encoder_availability.h264_nvenc
-                || encoder_availability.h264_qsv
-                || encoder_availability.h264_amf
-                || encoder_availability.h264_vulkan
-        }
-    };
+    let codec_vendors = [V_NV[codec_idx], V_QSV[codec_idx], V_AMF[codec_idx], V_VK[codec_idx]];
+    let any_vendor_hw = codec_vendors.iter().any(|n| encoder_availability.get(n));
 
     let want_dx = params.config.hardware_accel
         && !vulkan_video
@@ -1650,14 +1522,14 @@ pub async fn main() -> Result<()> {
             "auto" => !any_vendor_hw,
             _ => false,
         };
-    const DX12_H264: [DxEncoder; 1] = [DxEncoder { name: "h264_d3d12va", hw: "d3d12va", pix: "d3d12" }];
-    const DX12_HEVC: [DxEncoder; 1] = [DxEncoder { name: "hevc_d3d12va", hw: "d3d12va", pix: "d3d12" }];
-    const DX12_AV1: [DxEncoder; 1] = [DxEncoder { name: "av1_d3d12va", hw: "d3d12va", pix: "d3d12" }];
-    let dx_candidates: Vec<DxEncoder> = match params.config.video_codec.as_str() {
-        "hevc" => vec![DX12_HEVC[0]],
-        "av1" => vec![DX12_AV1[0]],
-        _ => vec![DX12_H264[0]],
-    };
+    const DX12_H264: DxEncoder = DxEncoder { name: "h264_d3d12va", hw: "d3d12va", pix: "d3d12" };
+    const DX12_HEVC: DxEncoder = DxEncoder { name: "hevc_d3d12va", hw: "d3d12va", pix: "d3d12" };
+    const DX12_AV1: DxEncoder = DxEncoder { name: "av1_d3d12va", hw: "d3d12va", pix: "d3d12" };
+    let dx_candidates = [match params.config.video_codec.as_str() {
+        "hevc" => DX12_HEVC,
+        "av1" => DX12_AV1,
+        _ => DX12_H264,
+    }];
     let mut dx_selected: Option<DxEncoder> = None;
     let mut dx_codec_switched: Option<&str> = None;
     if want_dx {
@@ -1675,9 +1547,9 @@ pub async fn main() -> Result<()> {
         }
         if dx_selected.is_none() {
             for (codec, enc) in [
-                ("hevc", DX12_HEVC[0]),
-                ("h264", DX12_H264[0]),
-                ("av1", DX12_AV1[0]),
+                ("hevc", DX12_HEVC),
+                ("h264", DX12_H264),
+                ("av1", DX12_AV1),
             ] {
                 if codec == params.config.video_codec.as_str() {
                     continue;
@@ -1702,146 +1574,25 @@ pub async fn main() -> Result<()> {
             );
         }
     }
-    let candidates: Vec<(&str, bool, &mut bool)> = match params.config.video_codec.as_str() {
-        "hevc" => {
-            match encoder_type {
-                "nvenc" => vec![
-                    ("hevc_nvenc", encoder_availability.hevc_nvenc, &mut encoder_availability.hevc_nvenc),
-                    ("hevc_vulkan", encoder_availability.hevc_vulkan, &mut encoder_availability.hevc_vulkan),
-                    ("hevc_qsv", encoder_availability.hevc_qsv, &mut encoder_availability.hevc_qsv),
-                    ("hevc_amf", encoder_availability.hevc_amf, &mut encoder_availability.hevc_amf),
-                    ("libx265", true, &mut dummy_flag),
-                ],
-                "qsv" => vec![
-                    ("hevc_qsv", encoder_availability.hevc_qsv, &mut encoder_availability.hevc_qsv),
-                    ("hevc_vulkan", encoder_availability.hevc_vulkan, &mut encoder_availability.hevc_vulkan),
-                    ("hevc_nvenc", encoder_availability.hevc_nvenc, &mut encoder_availability.hevc_nvenc),
-                    ("hevc_amf", encoder_availability.hevc_amf, &mut encoder_availability.hevc_amf),
-                    ("libx265", true, &mut dummy_flag),
-                ],
-                "amf" => vec![
-                    ("hevc_amf", encoder_availability.hevc_amf, &mut encoder_availability.hevc_amf),
-                    ("hevc_vulkan", encoder_availability.hevc_vulkan, &mut encoder_availability.hevc_vulkan),
-                    ("hevc_nvenc", encoder_availability.hevc_nvenc, &mut encoder_availability.hevc_nvenc),
-                    ("hevc_qsv", encoder_availability.hevc_qsv, &mut encoder_availability.hevc_qsv),
-                    ("libx265", true, &mut dummy_flag),
-                ],
-                "vulkan" => vec![
-                    ("hevc_vulkan", encoder_availability.hevc_vulkan, &mut encoder_availability.hevc_vulkan),
-                    ("hevc_nvenc", encoder_availability.hevc_nvenc, &mut encoder_availability.hevc_nvenc),
-                    ("hevc_qsv", encoder_availability.hevc_qsv, &mut encoder_availability.hevc_qsv),
-                    ("hevc_amf", encoder_availability.hevc_amf, &mut encoder_availability.hevc_amf),
-                    ("libx265", true, &mut dummy_flag),
-                ],
-                "cpu" => vec![
-                    ("libx265", true, &mut dummy_flag),
-                ],
-                _ => vec![
-                    ("hevc_nvenc", encoder_availability.hevc_nvenc, &mut encoder_availability.hevc_nvenc),
-                    ("hevc_qsv", encoder_availability.hevc_qsv, &mut encoder_availability.hevc_qsv),
-                    ("hevc_amf", encoder_availability.hevc_amf, &mut encoder_availability.hevc_amf),
-                    ("hevc_vulkan", encoder_availability.hevc_vulkan, &mut encoder_availability.hevc_vulkan),
-                    ("libx265", true, &mut dummy_flag),
-                ],
-            }
-        },
-        "av1" => {
-            match encoder_type {
-                "nvenc" => vec![
-                    ("av1_nvenc", encoder_availability.av1_nvenc, &mut encoder_availability.av1_nvenc),
-                    ("av1_qsv", encoder_availability.av1_qsv, &mut encoder_availability.av1_qsv),
-                    ("av1_amf", encoder_availability.av1_amf, &mut encoder_availability.av1_amf),
-                    ("av1_vulkan", encoder_availability.av1_vulkan, &mut encoder_availability.av1_vulkan),
-                    ("libsvtav1", encoder_availability.av1_svt, &mut encoder_availability.av1_svt),
-                    ("libaom-av1", true, &mut dummy_flag),
-                ],
-                "qsv" => vec![
-                    ("av1_qsv", encoder_availability.av1_qsv, &mut encoder_availability.av1_qsv),
-                    ("av1_nvenc", encoder_availability.av1_nvenc, &mut encoder_availability.av1_nvenc),
-                    ("av1_amf", encoder_availability.av1_amf, &mut encoder_availability.av1_amf),
-                    ("av1_vulkan", encoder_availability.av1_vulkan, &mut encoder_availability.av1_vulkan),
-                    ("libsvtav1", encoder_availability.av1_svt, &mut encoder_availability.av1_svt),
-                    ("libaom-av1", true, &mut dummy_flag),
-                ],
-                "amf" => vec![
-                    ("av1_amf", encoder_availability.av1_amf, &mut encoder_availability.av1_amf),
-                    ("av1_nvenc", encoder_availability.av1_nvenc, &mut encoder_availability.av1_nvenc),
-                    ("av1_qsv", encoder_availability.av1_qsv, &mut encoder_availability.av1_qsv),
-                    ("av1_vulkan", encoder_availability.av1_vulkan, &mut encoder_availability.av1_vulkan),
-                    ("libsvtav1", encoder_availability.av1_svt, &mut encoder_availability.av1_svt),
-                    ("libaom-av1", true, &mut dummy_flag),
-                ],
-                "vulkan" => vec![
-                    ("av1_vulkan", encoder_availability.av1_vulkan, &mut encoder_availability.av1_vulkan),
-                    ("av1_nvenc", encoder_availability.av1_nvenc, &mut encoder_availability.av1_nvenc),
-                    ("av1_qsv", encoder_availability.av1_qsv, &mut encoder_availability.av1_qsv),
-                    ("av1_amf", encoder_availability.av1_amf, &mut encoder_availability.av1_amf),
-                    ("libsvtav1", encoder_availability.av1_svt, &mut encoder_availability.av1_svt),
-                    ("libaom-av1", true, &mut dummy_flag),
-                ],
-                "cpu" => vec![
-                    ("libsvtav1", encoder_availability.av1_svt, &mut encoder_availability.av1_svt),
-                    ("libaom-av1", true, &mut dummy_flag),
-                ],
-                _ => vec![
-                    ("av1_nvenc", encoder_availability.av1_nvenc, &mut encoder_availability.av1_nvenc),
-                    ("av1_qsv", encoder_availability.av1_qsv, &mut encoder_availability.av1_qsv),
-                    ("av1_amf", encoder_availability.av1_amf, &mut encoder_availability.av1_amf),
-                    ("av1_vulkan", encoder_availability.av1_vulkan, &mut encoder_availability.av1_vulkan),
-                    ("libsvtav1", encoder_availability.av1_svt, &mut encoder_availability.av1_svt),
-                    ("libaom-av1", true, &mut dummy_flag),
-                ],
-            }
-        },
-        _ => {
-            match encoder_type {
-                "nvenc" => vec![
-                    ("h264_nvenc", encoder_availability.h264_nvenc, &mut encoder_availability.h264_nvenc),
-                    ("h264_vulkan", encoder_availability.h264_vulkan, &mut encoder_availability.h264_vulkan),
-                    ("h264_qsv", encoder_availability.h264_qsv, &mut encoder_availability.h264_qsv),
-                    ("h264_amf", encoder_availability.h264_amf, &mut encoder_availability.h264_amf),
-                    ("libx264", true, &mut dummy_flag),
-                ],
-                "qsv" => vec![
-                    ("h264_qsv", encoder_availability.h264_qsv, &mut encoder_availability.h264_qsv),
-                    ("h264_vulkan", encoder_availability.h264_vulkan, &mut encoder_availability.h264_vulkan),
-                    ("h264_nvenc", encoder_availability.h264_nvenc, &mut encoder_availability.h264_nvenc),
-                    ("h264_amf", encoder_availability.h264_amf, &mut encoder_availability.h264_amf),
-                    ("libx264", true, &mut dummy_flag),
-                ],
-                "amf" => vec![
-                    ("h264_amf", encoder_availability.h264_amf, &mut encoder_availability.h264_amf),
-                    ("h264_vulkan", encoder_availability.h264_vulkan, &mut encoder_availability.h264_vulkan),
-                    ("h264_nvenc", encoder_availability.h264_nvenc, &mut encoder_availability.h264_nvenc),
-                    ("h264_qsv", encoder_availability.h264_qsv, &mut encoder_availability.h264_qsv),
-                    ("libx264", true, &mut dummy_flag),
-                ],
-                "vulkan" => vec![
-                    ("h264_vulkan", encoder_availability.h264_vulkan, &mut encoder_availability.h264_vulkan),
-                    ("h264_nvenc", encoder_availability.h264_nvenc, &mut encoder_availability.h264_nvenc),
-                    ("h264_qsv", encoder_availability.h264_qsv, &mut encoder_availability.h264_qsv),
-                    ("h264_amf", encoder_availability.h264_amf, &mut encoder_availability.h264_amf),
-                    ("libx264", true, &mut dummy_flag),
-                ],
-                "cpu" => vec![
-                    ("libx264", true, &mut dummy_flag),
-                ],
-                _ => vec![
-                    ("h264_nvenc", encoder_availability.h264_nvenc, &mut encoder_availability.h264_nvenc),
-                    ("h264_qsv", encoder_availability.h264_qsv, &mut encoder_availability.h264_qsv),
-                    ("h264_amf", encoder_availability.h264_amf, &mut encoder_availability.h264_amf),
-                    ("h264_vulkan", encoder_availability.h264_vulkan, &mut encoder_availability.h264_vulkan),
-                    ("libx264", true, &mut dummy_flag),
-                ],
-            }
-        },
+    let software: &[(&str, bool)] = match params.config.video_codec.as_str() {
+        "hevc" => &[("libx265", true)],
+        "av1" => &[
+            ("libsvtav1", encoder_availability.get("libsvtav1")),
+            ("libaom-av1", true),
+        ],
+        _ => &[("libx264", true)],
     };
-
+    let mut candidates: Vec<(&str, bool)> = vendor_order
+        .iter()
+        .map(|&i| vendor_groups[i][codec_idx])
+        .map(|name| (name, encoder_availability.get(name)))
+        .collect();
+    candidates.extend_from_slice(software);
 
     let mut ffmpeg_encoder = candidates
         .iter()
-        .find(|&&(_name, available, _)| available)
-        .map(|&(name, _, _)| name)
+        .find(|(_, available)| *available)
+        .map(|&(name, _)| name)
         .expect("At least one software encoder is available.");
 
     let dx_selected = match encoder_type {
@@ -1856,44 +1607,20 @@ pub async fn main() -> Result<()> {
         info!("  (encoder probing skipped: the built-in Vulkan Video encoder produces the stream)");
     }
     info!(
-    "=== Encoder Selection ===\n\
-     Video codec: {}\n\
-     User preference: {}\n\
-     --- Encoder Availability ---\n\
-       h264_nvenc: {}\n\
-       h264_qsv: {}\n\
-       h264_amf: {}\n\
-       h264_vulkan: {}\n\
-       hevc_nvenc: {}\n\
-       hevc_qsv: {}\n\
-       hevc_amf: {}\n\
-       hevc_vulkan: {}\n\
-       av1_nvenc: {}\n\
-       av1_qsv: {}\n\
-       av1_amf: {}\n\
-       av1_vulkan: {}\n\
-     {}",
-    params.config.video_codec,
-    params.config.encoder,
-    encoder_availability.h264_nvenc,
-    encoder_availability.h264_qsv,
-    encoder_availability.h264_amf,
-    encoder_availability.h264_vulkan,
-    encoder_availability.hevc_nvenc,
-    encoder_availability.hevc_qsv,
-    encoder_availability.hevc_amf,
-    encoder_availability.hevc_vulkan,
-    encoder_availability.av1_nvenc,
-    encoder_availability.av1_qsv,
-    encoder_availability.av1_amf,
-    encoder_availability.av1_vulkan,
-    if !params.config.hardware_accel {
-        "  (hardware acceleration is off: hardware encoders were not probed)"
-    } else if params.config.encoder == "cpu" {
-        "  (cpu preference: hardware encoders were not probed)"
-    } else {
-        ""
-    }
+        "=== Encoder Selection ===\nVideo codec: {}\nUser preference: {}\n--- Encoder Availability ---\n{}{}",
+        params.config.video_codec,
+        params.config.encoder,
+        ENCODER_NAMES
+            .iter()
+            .map(|n| format!("  {n}: {}\n", encoder_availability.get(n)))
+            .collect::<String>(),
+        if !params.config.hardware_accel {
+            "  (hardware acceleration is off: hardware encoders were not probed)"
+        } else if params.config.encoder == "cpu" {
+            "  (cpu preference: hardware encoders were not probed)"
+        } else {
+            ""
+        }
     );
     if !hw_errors.is_empty() {
         info!("  --- Encoder Errors ---");
@@ -1909,10 +1636,9 @@ pub async fn main() -> Result<()> {
     let probe_s = mark!("encoder probe");
     if ffmpeg_encoder == "libsvtav1"
         && encoder_type == "auto"
-        && (encoder_availability.av1_nvenc
-            || encoder_availability.av1_qsv
-            || encoder_availability.av1_amf
-            || encoder_availability.av1_vulkan)
+        && [V_NV[2], V_QSV[2], V_AMF[2], V_VK[2]]
+            .iter()
+            .any(|n| encoder_availability.get(n))
     {
         info!(
             "  Note: AV1 uses the CPU encoder (SVT-AV1) because hardware AV1 quality is clearly weaker."
@@ -1943,24 +1669,21 @@ pub async fn main() -> Result<()> {
     }
 
     let preset_words: Vec<&str> = params.config.ffmpeg_preset.split_whitespace().collect();
+    let preset0 = preset_words.first().copied().unwrap_or("medium");
+    let rank = speed_rank(preset0);
+    let speed_table = |t: [&'static str; 7]| t[rank as usize].to_string();
     let ffmpeg_preset_name: String = match ffmpeg_encoder {
-        "h264_nvenc" | "hevc_nvenc" | "av1_nvenc" => {
-            match preset_words.get(1) {
-                Some(w) if w.len() >= 2 && w.starts_with('p') && w[1..].chars().all(|c| c.is_ascii_digit()) => {
-                    (*w).to_string()
-                }
-                Some(w) => format!("p{}", speed_rank(w) + 1),
-                None => format!("p{}", speed_rank(preset_words.first().copied().unwrap_or("medium")) + 1),
+        "h264_nvenc" | "hevc_nvenc" | "av1_nvenc" => match preset_words.get(1) {
+            Some(w) if w.len() >= 2 && w.starts_with('p') && w[1..].chars().all(|c| c.is_ascii_digit()) => {
+                (*w).to_string()
             }
-        }
-        "h264_qsv" | "hevc_qsv" | "av1_qsv" => preset_words
-            .first()
-            .copied()
-            .unwrap_or("medium")
-            .to_string(),
+            Some(w) => format!("p{}", speed_rank(w) + 1),
+            None => format!("p{}", rank + 1),
+        },
+        "h264_qsv" | "hevc_qsv" | "av1_qsv" => preset0.to_string(),
         "h264_amf" | "hevc_amf" | "av1_amf" => match preset_words.get(2) {
             Some(w) => (*w).to_string(),
-            None => match speed_rank(preset_words.first().copied().unwrap_or("medium")) {
+            None => match rank {
                 0..=2 => "speed",
                 3 | 4 => "balanced",
                 _ => "quality",
@@ -1972,38 +1695,10 @@ pub async fn main() -> Result<()> {
             .copied()
             .unwrap_or("default")
             .to_string(),
-        "libsvtav1" => match speed_rank(preset_words.first().copied().unwrap_or("medium")) {
-            0 | 1 => "12",
-            2 => "10",
-            3 => "8",
-            4 => "6",
-            5 => "4",
-            _ => "2",
-        }
-        .to_string(),
-        "libaom-av1" => match speed_rank(preset_words.first().copied().unwrap_or("medium")) {
-            0 | 1 => "8",
-            2 => "7",
-            3 => "6",
-            4 => "5",
-            5 => "4",
-            _ => "3",
-        }
-        .to_string(),
-        "librav1e" => match speed_rank(preset_words.first().copied().unwrap_or("medium")) {
-            0 | 1 => "10",
-            2 => "9",
-            3 => "8",
-            4 => "7",
-            5 => "6",
-            _ => "5",
-        }
-        .to_string(),
-        _ => preset_words
-            .first()
-            .copied()
-            .unwrap_or("medium")
-            .to_string(),
+        "libsvtav1" => speed_table(["12", "12", "10", "8", "6", "4", "2"]),
+        "libaom-av1" => speed_table(["8", "8", "7", "6", "5", "4", "3"]),
+        "librav1e" => speed_table(["10", "10", "9", "8", "7", "6", "5"]),
+        _ => preset0.to_string(),
     };
 
     if vulkan_video {
@@ -2028,35 +1723,21 @@ pub async fn main() -> Result<()> {
 
     if params.config.hardware_accel && encoder_type != "cpu" {
         let dx_ok = dx_selected.is_some();
-        let any4 = |a: bool, b: bool, c: bool, d: bool| a || b || c || d || dx_ok;
-
-        let h264_supported = any4(
-            encoder_availability.h264_nvenc,
-            encoder_availability.h264_qsv,
-            encoder_availability.h264_amf,
-            encoder_availability.h264_vulkan,
-        );
-        let hevc_supported = any4(
-            encoder_availability.hevc_nvenc,
-            encoder_availability.hevc_qsv,
-            encoder_availability.hevc_amf,
-            encoder_availability.hevc_vulkan,
-        );
-        let av1_supported = any4(
-            encoder_availability.av1_nvenc,
-            encoder_availability.av1_qsv,
-            encoder_availability.av1_amf,
-            encoder_availability.av1_vulkan,
-        );
+        let supported = |idx: usize| {
+            [V_NV[idx], V_QSV[idx], V_AMF[idx], V_VK[idx]]
+                .iter()
+                .any(|n| encoder_availability.get(n))
+                || dx_ok
+        };
 
         // The built-in Vulkan Video encoder is the hardware encoder here; the
         // ffmpeg probes above were skipped on purpose, so do not treat their
         // empty result as "no hardware acceleration".
         let codec_unsupported = !vulkan_video
             && match params.config.video_codec.as_str() {
-                "h264" => !h264_supported,
-                "hevc" => !hevc_supported,
-                "av1" => !av1_supported,
+                "h264" => !supported(0),
+                "hevc" => !supported(1),
+                "av1" => !supported(2),
                 _ => false,
             };
 
@@ -2071,31 +1752,15 @@ pub async fn main() -> Result<()> {
              - Intel Quick Sync: {}\n\
              - AMD AMF: {}\n\
              - Vulkan: {}\n\n",
-                hw_detected.h264_nvenc,
-                hw_detected.h264_qsv,
-                hw_detected.h264_amf,
-                hw_detected.h264_vulkan,
+                hw_detected.get("h264_nvenc"),
+                hw_detected.get("h264_qsv"),
+                hw_detected.get("h264_amf"),
+                hw_detected.get("h264_vulkan"),
             );
 
             msg += "Encoder test results:\n";
-            for (name, ok) in [
-                ("h264_nvenc",  encoder_availability.h264_nvenc),
-                ("hevc_nvenc",  encoder_availability.hevc_nvenc),
-                ("av1_nvenc",   encoder_availability.av1_nvenc),
-                ("h264_qsv",    encoder_availability.h264_qsv),
-                ("hevc_qsv",    encoder_availability.hevc_qsv),
-                ("av1_qsv",     encoder_availability.av1_qsv),
-                ("h264_amf",    encoder_availability.h264_amf),
-                ("hevc_amf",    encoder_availability.hevc_amf),
-                ("av1_amf",     encoder_availability.av1_amf),
-                ("h264_vulkan", encoder_availability.h264_vulkan),
-                ("hevc_vulkan", encoder_availability.hevc_vulkan),
-                ("av1_vulkan",  encoder_availability.av1_vulkan),
-                ("h264_cuvid",  encoder_availability.h264_cuvid),
-                ("hevc_cuvid",  encoder_availability.hevc_cuvid),
-                ("av1_cuvid",   encoder_availability.av1_cuvid),
-            ] {
-                let _ = writeln!(msg, "- {}: {}", name, yesno(ok));
+            for name in ENCODER_NAMES {
+                let _ = writeln!(msg, "- {}: {}", name, yesno(encoder_availability.get(name)));
             }
             msg.push('\n');
 
@@ -2134,19 +1799,11 @@ pub async fn main() -> Result<()> {
     if vulkan_video {
         let input_format = if vulkan_av1 { "ivf" } else { "h264" };
         write!(&mut input_args, "-f {input_format} -r {fps} -i {video_url} -i")?;
-    } else if nv12_mode {
-        write!(
-            &mut input_args,
-            "-f rawvideo -c:v rawvideo -s {vw}x{vh} -r {fps} -pix_fmt nv12"
-        )?;
-        if params.config.ffmpeg_thread {
-            input_args.push_str(" -thread_queue_size 2048");
-        }
-        write!(&mut input_args, " -i {video_url} -i")?;
     } else {
+        let pix = if nv12_mode { "nv12" } else { "rgba" };
         write!(
             &mut input_args,
-            "-f rawvideo -c:v rawvideo -s {vw}x{vh} -r {fps} -pix_fmt rgba"
+            "-f rawvideo -c:v rawvideo -s {vw}x{vh} -r {fps} -pix_fmt {pix}"
         )?;
         if params.config.ffmpeg_thread {
             input_args.push_str(" -thread_queue_size 2048");
@@ -2548,29 +2205,8 @@ pub async fn main() -> Result<()> {
                 let frame_slot = context.begin_offscreen_frame();
                 fence_wait_time += wait_start.elapsed().as_secs_f64();
 
-                if let Some((_index, read_slot)) = pipe.pending[frame_slot].take() {
-                    let pipeline = nv12_pipeline.as_ref().unwrap();
-                    let acquire_start = Instant::now();
-                    let buf = pipeline.acquire_buf()?;
-                    pool_wait_time += acquire_start.elapsed().as_secs_f64();
-                    let src = unsafe {
-                        std::slice::from_raw_parts(
-                            pipe.ptrs[read_slot] as *const u8,
-                            pipe.frame_bytes,
-                        )
-                    };
-                    let dst = unsafe {
-                        std::slice::from_raw_parts_mut(
-                            pipeline.pool_addrs[buf] as *mut u8,
-                            pipe.frame_bytes,
-                        )
-                    };
-                    let copy_start = Instant::now();
-                    dst.copy_from_slice(src);
-                    copy_time += copy_start.elapsed().as_secs_f64();
-                    pipe.free.push_back(read_slot);
-                    pipeline.push_job(buf);
-                }
+                pool_wait_time +=
+                    finish_nv12_pending(pipe, nv12_pipeline.as_ref().unwrap(), frame_slot, &mut copy_time)?;
                 let read_slot = pipe.free.pop_front().unwrap();
                 pipe.current_read = Some(read_slot);
                 nv12_frame_slot = Some(frame_slot);
@@ -2676,27 +2312,7 @@ pub async fn main() -> Result<()> {
 
         if let Some(pipeline) = &nv12_pipeline {
             for slot in 0..pipe.pending.len() {
-                if let Some((_index, read_slot)) = pipe.pending[slot].take() {
-                    let buf = pipeline.acquire_buf()?;
-                    let src = unsafe {
-                        std::slice::from_raw_parts(
-                            pipe.ptrs[read_slot] as *const u8,
-                            pipe.frame_bytes,
-                        )
-                    };
-                    let dst = unsafe {
-                        std::slice::from_raw_parts_mut(
-                            pipeline.pool_addrs[buf] as *mut u8,
-                            pipe.frame_bytes,
-                        )
-                    };
-                    let copy_start = Instant::now();
-
-                    dst.copy_from_slice(src);
-                    copy_time += copy_start.elapsed().as_secs_f64();
-                    pipe.free.push_back(read_slot);
-                    pipeline.push_job(buf);
-                }
+                finish_nv12_pending(pipe, pipeline, slot, &mut copy_time)?;
             }
             pipeline.push_stop();
         }
