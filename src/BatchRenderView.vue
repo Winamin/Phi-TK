@@ -561,33 +561,47 @@ async function saveConfig() {
 }
 
 async function startRender() {
-  const pending = filteredCharts.value.filter((c) => c.selected && c.status === 'pending');
-  if (!pending.length) return toast(t('no-charts-selected'), 'warning');
+  // A snapshot of the queue: finished entries are removed from the list as the run goes,
+  // and mutating the array under a live iterator would skip the next entry.
+  const queue = charts.value.filter((c) => c.selected && c.status === 'pending');
+  if (!queue.length) return toast(t('no-charts-selected'), 'warning');
   try {
     const cfg = await buildRenderParams();
     isRenderingQueue.value = true;
-    for (const chart of charts.value) {
+    for (const chart of queue) {
       if (!isRenderingQueue.value) break;
-      if (!chart.selected || chart.status !== 'pending') continue;
       chart.status = 'rendering';
       renderProgress.value = 0;
       try {
         if (!chart.chartInfo) throw new Error(t('chart-info-missing'));
       await invoke('post_render', { params: { path: chart.path, info: chart.chartInfo, config: cfg }, outputPath: getOutputPathArg() });
         chart.status = 'done';
+        // Rendered charts leave the queue: it is a to-do list, and the result lives in
+        // the task list. The delay is just long enough for the tick to be seen.
+        chart.selected = false;
+        setTimeout(() => removeRendered(chart.id), 800);
       } catch (err: any) {
         chart.status = 'failed';
         chart.error = err.message || String(err);
         toastError(err);
       }
     }
-    if (isRenderingQueue.value) toast(t('batch-completed', { count: pending.length }), 'success');
+    if (isRenderingQueue.value) toast(t('batch-completed', { count: queue.length }), 'success');
   } catch (err) { toastError(err); }
   finally {
     isRenderingQueue.value = false;
     renderMsg.value = '';
     renderProgress.value = 0;
   }
+}
+
+/** Drops a finished entry from the list (the render result itself is already recorded). */
+function removeRendered(id: string) {
+  const index = charts.value.findIndex((c) => c.id === id);
+  if (index < 0) return;
+  charts.value.splice(index, 1);
+  covers.delete(id);
+  if (editingChartId.value === id) closeEditDialog();
 }
 
 function stopRender() { isRenderingQueue.value = false; toast(t('batch-stopped'), 'info'); }
