@@ -73,13 +73,29 @@ type PreviewField = {
   dark?: boolean;
 };
 
+const rootEl = ref<HTMLElement>();
 const svgEl = ref<SVGSVGElement>();
+/** Measured box of the host container, used to fit the scene inside it. */
+const box = ref({ width: 0, height: 0 });
+let boxObserver: ResizeObserver | undefined;
 const bounds = ref<Record<string, { x: number; y: number; width: number; height: number; size: number }>>({});
 
 const previewHeight = computed(() => 1280 / (props.aspect ?? info.value.aspectRatio ?? 16 / 9));
 const previewCardY = computed(() => previewHeight.value * 0.4 - 340.48 / 3.55 / 2);
 const previewBrightness = computed(() => Math.min(1, (0.77 * (1 - (info.value.backgroundDim ?? 0.1))) / 0.9));
 const previewAspect = computed(() => 1280 / previewHeight.value);
+
+/* The scene keeps its own aspect and is centred in whatever box the host provides. Doing
+   the fit here rather than with container queries keeps the component independent of the
+   host's height chain — a host whose height comes from flexing an auto-height parent gives
+   `height: 100%` nothing to resolve against. */
+const sceneStyle = computed(() => {
+  const { width, height } = box.value;
+  const aspect = previewAspect.value;
+  if (!width || !height) return { width: '100%', aspectRatio: String(aspect) };
+  const w = Math.min(width, height * aspect);
+  return { width: `${w}px`, height: `${w / aspect}px` };
+});
 
 const fields = computed<PreviewField[]>(() => {
   const chart = info.value,
@@ -257,10 +273,18 @@ watch(fields, async () => {
 onMounted(() => {
   document.fonts.ready.then(() => measure());
   window.addEventListener('keydown', onKeydown);
+  if (rootEl.value) {
+    boxObserver = new ResizeObserver(([entry]) => {
+      const rect = entry.contentRect;
+      box.value = { width: rect.width, height: rect.height };
+    });
+    boxObserver.observe(rootEl.value);
+  }
 });
 onUnmounted(() => {
   window.removeEventListener('keydown', onKeydown);
   editorMotion?.kill();
+  boxObserver?.disconnect();
 });
 
 /** Opens the editor for a field by key — used by callers validating their own form. */
@@ -273,8 +297,8 @@ defineExpose({ focusField, isEditing: computed(() => editingKey.value !== null) 
 </script>
 
 <template>
-  <div class="chart-preview">
-    <div class="loading-preview" :style="{ '--preview-aspect': previewAspect }">
+  <div ref="rootEl" class="chart-preview">
+    <div class="loading-preview" :style="sceneStyle">
       <svg ref="svgEl" :viewBox="`0 0 1280 ${previewHeight}`" :aria-label="t('cp-loading')">
         <defs>
           <filter id="loading-background" x="-50%" y="-50%" width="200%" height="200%" color-interpolation-filters="sRGB">
@@ -383,20 +407,21 @@ defineExpose({ focusField, isEditing: computed(() => editingKey.value !== null) 
 /* The scene is drawn in a fixed 1280-wide coordinate space, so the box has to keep that
    ratio while fitting whichever area hosts it — container units let it shrink to the
    shorter of the two constraints without measuring anything in JS. */
+/* Fills its host's padding box, which means the host has to be positioned. That is the
+   only fill that works in both hosts: one gets its height from a fixed panel, the other
+   from flexing a page that has no definite height to resolve a percentage against. */
 .chart-preview {
-  container-type: size;
+  position: absolute;
+  inset: 0;
   display: flex;
   align-items: center;
   justify-content: center;
-  width: 100%;
-  height: 100%;
+  min-width: 0;
   min-height: 0;
 }
 
 .loading-preview {
   position: relative;
-  width: min(100cqw, calc(100cqh * var(--preview-aspect)));
-  aspect-ratio: var(--preview-aspect);
   overflow: hidden;
   background-color: #000;
 }

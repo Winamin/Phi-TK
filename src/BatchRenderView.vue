@@ -1748,6 +1748,7 @@ function onHoldCoverChange(e: Event) {
 /* The scene is black-framed by its own artwork, so the area around it only needs to be
    dark enough not to compete with it. */
 .panel-preview {
+  position: relative;
   flex: 1;
   min-width: 0;
   min-height: 0;

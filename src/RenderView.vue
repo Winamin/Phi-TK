@@ -1391,6 +1391,7 @@ function aspectText(width: string, height: string) {
 }
 
 .loading-preview-area {
+  position: relative;
   display: flex;
   align-items: center;
   justify-content: center;
