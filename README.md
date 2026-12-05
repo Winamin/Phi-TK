@@ -1,114 +1,145 @@
-# Phi TK
-![render](arts/phi-tklogo.png)
+<div align="center">
+  <img src="arts/phi-tklogo.png" width="104" alt="Phi TK" />
 
-Phi-TK 是一个基于 Tauri + Vue 3 的谱面渲染工具。
+  <h1>Phi TK</h1>
 
-## 功能特性
+  <p>把自制的谱面渲染成可以分享的视频</p>
 
-- 支持WAV无损音频
-- CRF码率控制
-- 铺面揭秘功能
-- 跨平台支持（Windows、Linux、macOS）
-- 现代化的用户界面，基于 Vue 3 + Vuetify
-- 支持Vulkan加速渲染
-- 手序分配AI引擎
+  <p>
+    <img alt="Rust" src="https://img.shields.io/badge/Rust-stable-dea584?style=flat-square" />
+    <img alt="Vulkan" src="https://img.shields.io/badge/Vulkan-1.3-ac162d?style=flat-square" />
+    <img alt="Tauri 2" src="https://img.shields.io/badge/Tauri-2-24c8db?style=flat-square" />
+    <img alt="Vue 3" src="https://img.shields.io/badge/Vue-3-42b883?style=flat-square" />
+    <img alt="License" src="https://img.shields.io/badge/license-GPL--3.0-3f51b5?style=flat-square" />
+  </p>
+</div>
 
-## 系统要求
+> [!WARNING]
+> **本项目目前处于开荒状态。** 仓库里的代码随时在改，Releases 当前严重滞后。想拿最新可用版本，请到 [Actions CI](https://github.com/Winamin/Phi-TK/actions/workflows/tauri.yaml) 下载最近一次构建产物（Artifacts）。
+![Phi TK 主界面](img.png)
+---
 
-### 通用要求
-- Node.js 18+ 
-- Rust 1.60+
-- pnpm
+## 特性
 
-### 平台特定要求
-- **Windows**: Windows 10+ 
-- **Linux**: 支持现代桌面发行版
-- **macOS**: macOS 10.15+
+- **开箱即用的渲染向导** — 选谱面 → 配置谱面 → 调渲染参数 → 导出，四步一条线走完
+- **Vulkan 1.3 API** — 更高的性能上限与更快的渲染速度
+- **硬件加速编码** — Windows 上自动探测 NVENC / AMF；另带内置 Vulkan 编码器（支持 AV1），都不可用时回落到 FFmpeg，编码器、分辨率、帧率、码率、采样数（SSAA）与 FXAA 均可在界面调整
+- **批量渲染** — 一次排入多个谱面共用同一套参数，用封面网格管理，渲染失败的卡片会灰化标出
+- **任务队列** — 每个任务带实时帧率、进度与剩余时间估计，支持取消，并能直接查看日志、定位输出文件
+- **RPE 支持** — 绑定 RPE 目录后可直接列出并渲染其中的谱面工程
+- **历史记录** — 记住打开过的谱面（压缩包 `.zip` / `.pez` 或已解压文件夹），下次一键续上
+- **Material 3 界面** — 基于 mdui 组件与自绘弹簧动效，支持明 / 暗 / 跟随系统主题、从自定义壁纸取色；界面内置英文、简体中文与繁体中文
+## 环境要求
 
-## 安装步骤
+| | 要求 |
+| --- | --- |
+| Node.js | 18 或更高 |
+| pnpm | 10 或更高（仓库锁定 `pnpm@10.18.3`） |
+| Rust | stable，Tauri 2 需要 1.77.2 以上 |
 
-### 1. 安装依赖
+**平台**
 
-#### 安装 Node.js
-从 [Node.js 官网](https://nodejs.org/) 下载并安装 Node.js 18 或更高版本。
+- **Windows 10 / 11** — 另需 WebView2 运行时（新系统自带）与 MSVC 构建工具。
+- **Linux** — 需要 GTK / WebKitGTK 等系统库，Ubuntu 上一条命令装齐：
 
-#### 安装 Rust
-从 [Rust 官网](https://rustup.rs/) 下载并安装 Rust。
+  ```bash
+  sudo apt install libgtk-3-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev \
+    librsvg2-dev libasound2-dev libssl-dev libswresample-dev libavfilter-dev \
+    libavdevice-dev pkg-config vainfo
+  ```
 
-#### 安装 pnpm
-```bash
-npm install -g pnpm
-```
+- **macOS** — 代码层面没有平台绑定，但尚未纳入 CI 构建，属于未验证状态。
 
-### 2. 克隆仓库
+**FFmpeg**
+
+渲染依赖 FFmpeg。程序会先在自身可执行文件同目录找 `ffmpeg` / `ffmpeg.exe`，找不到再从 `PATH` 里找；两者都没有时会报 `FFmpeg not found`。自行准备一份放到 exe 旁边即可，无需写进系统环境变量。
+
+## 快速开始
+
 ```bash
 git clone https://github.com/Winamin/Phi-TK.git
 cd Phi-TK
-```
-
-### 3. 安装项目依赖
-```bash
 pnpm install
 ```
 
-## 编译构建
+> [!IMPORTANT]
+> **渲染内核不在本仓库内。** `src-tauri/Cargo.toml` 里的 `prpr` 与 `macroquad` 指向本地目录（如 `D:/Github/Phi-TK-render-lib/prpr`），需要先把 [Phi-TK-render-lib](https://github.com/Winamin/Phi-TK-render-lib) 与 prpr-macroquad 克隆到对应位置；也可以改用文件里注释掉的 git 依赖，代价是每次都要拉取上游。
 
-### 开发模式
+启动开发模式（前端热更新 + Rust 侧自动重编）：
+
 ```bash
 pnpm tauri dev
 ```
 
-### 生产构建
+## 构建
+
 ```bash
 pnpm tauri build
 ```
 
-构建完成后，可执行文件将位于：
-- Windows: `src-tauri/target/release/Phi-TK.exe`
-- Linux: `src-tauri/target/release/phi-tk`
-- macOS: `src-tauri/target/release/bundle/macos/`
+产物位置：
 
-## 使用说明
+| 平台 | 路径 |
+| --- | --- |
+| Windows | `src-tauri/target/release/Phi-TK.exe`，安装包在 `target/release/bundle/msi/` 或 `bundle/nsis/` |
+| Linux | `target/release/phi-tk`，安装包在 `bundle/deb/` 或 `bundle/appimage/` |
 
-1. 启动应用程序
-2. 通过界面导入 Phigros 谱面文件
-3. 配置渲染参数（音频质量、视频码率等）
-4. 开始渲染过程
-5. 导出渲染结果
+推送 `v*` 标签会触发 `.github/workflows/tauri.yaml`，在 Windows 与 Ubuntu 上自动打包发布。
 
-## 项目结构
+## 目录结构
 
 ```
 Phi-TK/
-├── src/                    # Vue 前端源码
-│   ├── components/         # Vue 组件
-│   ├── router/            # 路由配置
-│   └── assets/            # 静态资源
-├── src-tauri/             # Tauri 后端源码
-│   ├── src/               # Rust 源码
-│   ├── assets/            # 应用资源
-│   └── icons/             # 应用图标
-└── arts/                  # 文档图片
+├── src/                       Vue 3 前端
+│   ├── App.vue                应用外壳：侧边导航 + 路由出口
+│   ├── RenderView.vue         渲染向导、历史谱面轮播
+│   ├── BatchRenderView.vue    批量渲染
+│   ├── TasksView.vue          任务队列
+│   ├── RPEView.vue            RPE 谱面
+│   ├── Setting.vue            设置（输出路径、壁纸、主题）
+│   ├── components/            通用组件（配置面板、日志窗、预览等）
+│   ├── styles/                SCSS：断点、动效曲线、交互状态层
+│   └── router/                路由
+├── src-tauri/                 Rust 后端
+│   ├── src/lib.rs             Tauri 入口与命令注册
+│   ├── src/render.rs          渲染管线与 FFmpeg 封装
+│   ├── src/vulkan_*.rs        Vulkan 编码与回读
+│   ├── src/task.rs            任务队列
+│   └── assets/                内置资源（字体、音效、respack）
+└── arts/                      文档图片
 ```
 
 ## 开发脚本
 
-- `pnpm dev` - 启动前端开发服务器
-- `pnpm build` - 构建前端
-- `pnpm type-check` - 类型检查
-- `pnpm lint` - 代码检查和自动修复
-- `pnpm prettier` - 代码格式化
+| 命令 | 说明 |
+| --- | --- |
+| `pnpm dev` | 只启动前端开发服务器（不含 Tauri 外壳） |
+| `pnpm tauri dev` | 完整开发模式 |
+| `pnpm build` | 类型检查 + 前端构建 |
+| `pnpm build-only` | 只做前端构建 |
+| `pnpm type-check` | `vue-tsc` 类型检查 |
+| `pnpm lint` | ESLint 检查并自动修复 |
+| `pnpm prettier` | 按仓库配置格式化 |
+| `pnpm gen-springs` | 重新生成 CSS `linear()` 弹簧曲线 |
+
+## 常见问题
+
+**渲染没反应 / 提示 FFmpeg not found**
+按上文准备 FFmpeg，确认 `ffmpeg -version` 能跑通。
+
+**硬件加速选项打不开**
+多为显卡驱动或编码器支持问题，关掉硬件加速走 FFmpeg 即可；日志里会写明实际选中的编码器。
+
+**历史里的谱面变灰**
+表示原文件被移动或删除了，右键可以把它从历史里清掉。
+
+**界面语言不是中文**
+首次启动时按系统语言在英文 / 简体 / 繁体之间选择，系统语言不在支持范围内则回落英文；目前还没有做界面内的语言切换开关。
 
 ## 许可证
 
-本项目采用开源许可证，详见 LICENSE 文件。
+[GPL-3.0](LICENSE)。
 
-## 贡献
+## 致谢
 
-欢迎提交 Issue 和 Pull Request 来改进这个项目。
-
-## 相关链接
-
-- [Phi-TK-render-lib](https://github.com/Winamin/Phi-TK-render-lib)
-- [Tauri](https://tauri.app/)
-- [Vue 3](https://vuejs.org/)
+渲染基于 [prpr](https://github.com/Winamin/Phi-TK-render-lib) 与 prpr-macroquad；界面使用 [mdui](https://www.mdui.org/) 的 Material Design 3 组件；外壳为 [Tauri](https://tauri.app/)，前端为 [Vue 3](https://vuejs.org/)。
