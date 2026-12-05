@@ -120,6 +120,7 @@ pub async fn run() -> Result<()> {
         .invoke_handler(tauri::generate_handler![
             is_the_only_instance,
             exit_program,
+            chart_exists,
             show_folder,
             show_in_folder,
             save_text_file,
@@ -231,6 +232,9 @@ fn exit_program() {
     std::process::exit(0);
 }
 
+fn chart_exists(path: PathBuf) -> bool {
+    path.exists()
+}
 #[tauri::command]
 fn show_folder(path: Option<String>) -> Result<(), InvokeError> {
     let dir = resolve_output_dir(path.as_deref().map(Path::new)).map_err(InvokeError::from_anyhow)?;

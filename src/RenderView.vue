@@ -20,15 +20,18 @@
     choose-drop: Drag and drop chart file here
     parsing: Parsing chart…
 
-    hero:
-      tagline: Turn chart into a shareable video.
-    cards:
-      open: Open a chart
-      open-desc: Archive or an unpacked folder
     recent:
       title: Recent charts
       empty: Charts you open will show up here
-      clear: Clear
+      expand: Show all charts
+      search: Search by name, charter or level…
+      lost: This chart is gone
+      remove: Remove from history
+      prev: Previous chart
+      next: Next chart
+      open: Open this chart
+      open-hint: Click the cover to open it
+      no-match: No chart matches that search
     close: Close
     shortcuts:
       title: Keyboard shortcuts
@@ -88,15 +91,18 @@
     choose-drop: 拖拽谱面文件到此处
     parsing: 解析谱面中…
 
-    hero:
-      tagline: 把谱面变成可以分享的视频
-    cards:
-      open: 打开谱面
-      open-desc: 压缩包或已解压的文件夹
     recent:
-      title: 最近打开
+      title: 历史打开谱面
       empty: 打开过的谱面会出现在这里
-      clear: 清空
+      expand: 展开历史谱面
+      search: 搜索谱面、谱师或难度…
+      lost: 该谱面已丢失
+      remove: 从历史中删除
+      prev: 上一个
+      next: 下一个
+      open: 打开此谱面
+      open-hint: 点击封面即可加载
+      no-match: 没有匹配的谱面
     close: 关闭
     shortcuts:
       title: 键盘快捷键
@@ -138,7 +144,7 @@
   </i18n>
 
 <script setup lang="ts">
-import { ref, computed, onMounted, onUnmounted, nextTick } from 'vue';
+import { ref, computed, onMounted, onUnmounted, nextTick, reactive } from 'vue';
 import { useRouter } from 'vue-router';
 import { useI18n } from 'vue-i18n';
 import { watch } from 'vue';
@@ -474,12 +480,23 @@ function onKeydown(e: KeyboardEvent) {
   const typing = !!target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable);
 
   if (e.key === 'Escape') {
+    if (historyOpen.value) {
+      closeHistory();
+      return;
+    }
     if (showShortcuts.value) {
       showShortcuts.value = false;
       return;
     }
     if (onStepPage.value && !typing) closeSurfaces();
     return;
+  }
+
+  if (!onStepPage.value && !historyOpen.value && !typing) {
+    // The launcher owns the arrow keys while the carousel is up; a step page
+    // takes them over for its own previous/next motion.
+    if (e.key === 'ArrowLeft') moveDeck(-1);
+    if (e.key === 'ArrowRight') moveDeck(1);
   }
 
   if (e.key === '?' && !typing) {
@@ -573,7 +590,13 @@ function resetAndGoChoose() {
 }
 
 /* ============================================================================
-   Start screen — data sources.
+   Start screen — history.
+
+   The launcher is one centred carousel of previously opened charts plus the two
+   "open" actions. The carousel is a film strip: every slide is absolutely
+   positioned at the container's centre and shifted by its own distance from the
+   current index, so moving one step costs one class change and the browser
+   animates the rest. No measurements, no scroll listeners.
 
    Everything here is read-only chrome around the two "open" actions, so each
    accessor is defensive: a missing `localStorage` key or a corrupt stored blob
@@ -585,13 +608,25 @@ type RecentChart = {
   name: string;
   level?: string;
   charter?: string;
+  /** Illustration path inside the chart, kept so a cover can be loaded without
+   *  re-parsing the whole chart on every launch. */
+  illustration?: string;
   at: number;
 };
 
 const RECENT_KEY = 'recentCharts';
-const RECENT_LIMIT = 5;
+/** The history doubles as the "all charts" sheet behind the expand button, so it
+ *  keeps far more entries than the carousel ever shows at once. */
+const RECENT_LIMIT = 40;
 
 const recentCharts = ref<RecentChart[]>([]);
+
+/** Cover images, keyed by chart path, as `asset://` URLs ready for `<img>`. */
+const covers = reactive(new Map<string, string>());
+const coverInflight = new Set<string>();
+
+/** Paths whose chart file (or folder) is gone; painted grey and not openable. */
+const lostCharts = reactive(new Set<string>());
 
 function readRecent(): RecentChart[] {
   try {
@@ -605,31 +640,173 @@ function readRecent(): RecentChart[] {
   }
 }
 
+function persistRecent() {
+  try {
+    localStorage.setItem(RECENT_KEY, JSON.stringify(recentCharts.value));
+  } catch (e) {
+    console.error('Failed to persist recent charts:', e);
+  }
+}
+
 function rememberChart(info: ChartInfo | undefined, path: string) {
   const entry: RecentChart = {
     path,
     name: info?.name?.trim() || path.split(/[\\/]/).pop() || path,
     level: info?.level,
     charter: info?.charter,
+    illustration: info?.illustration,
     at: Date.now(),
   };
   // De-duplicate by path so re-opening the same chart moves it to the top
   // instead of filling the list with copies.
   const next = [entry, ...recentCharts.value.filter((x) => x.path !== path)].slice(0, RECENT_LIMIT);
   recentCharts.value = next;
+  persistRecent();
+  lostCharts.delete(path);
+  deckIndex.value = 0;
+  void ensureCover(entry);
+}
+
+function forgetChart(path: string) {
+  menuPath.value = null;
+  recentCharts.value = recentCharts.value.filter((x) => x.path !== path);
+  covers.delete(path);
+  lostCharts.delete(path);
+  persistRecent();
+  clampDeck();
+}
+
+/**
+ * Resolves a chart's illustration through the backend's cache and stores the
+ * resulting file URL. Failures are silent: a chart with no illustration is
+ * legitimate, and one that is gone is reported by `checkHistory`, not here.
+ */
+async function ensureCover(entry: RecentChart) {
+  if (!entry.illustration || covers.has(entry.path) || coverInflight.has(entry.path)) return;
+  coverInflight.add(entry.path);
   try {
-    localStorage.setItem(RECENT_KEY, JSON.stringify(next));
-  } catch (e) {
-    console.error('Failed to persist recent charts:', e);
+    const cached = await invoke<string>('load_chart_illustration', {
+      path: entry.path,
+      illustration: entry.illustration,
+    });
+    if (!disposed) covers.set(entry.path, convertFileSrc(cached));
+  } catch {
+    /* No illustration, or the path disappeared — `checkHistory` decides. */
+  } finally {
+    coverInflight.delete(entry.path);
   }
 }
 
-function clearRecent() {
-  recentCharts.value = [];
-  localStorage.removeItem(RECENT_KEY);
+/**
+ * The history outlives the files it points at, so every entry is probed once on
+ * mount. Missing ones stay listed (the user may be about to restore the file)
+ * but are greyed out and refuse to load.
+ */
+async function checkHistory() {
+  await Promise.all(
+    recentCharts.value.map(async (entry) => {
+      try {
+        if (!(await invoke<boolean>('chart_exists', { path: entry.path }))) lostCharts.add(entry.path);
+      } catch {
+        lostCharts.add(entry.path);
+      }
+    }),
+  );
+  warmDeck();
 }
 
-onMounted(() => (recentCharts.value = readRecent()));
+/* ---------- Carousel ---------- */
+
+const deckIndex = ref(0);
+
+function clampDeck() {
+  const max = Math.max(0, recentCharts.value.length - 1);
+  if (deckIndex.value > max) deckIndex.value = max;
+}
+
+const canPrev = computed(() => deckIndex.value > 0);
+const canNext = computed(() => deckIndex.value < recentCharts.value.length - 1);
+
+/**
+ * Loads covers for the slides that can actually be seen. The history holds far
+ * more entries than the strip ever shows, and decoding forty illustrations on
+ * launch would be wasted work (and memory) — the expanded sheet warms the rest
+ * only when it is opened.
+ */
+function warmDeck() {
+  for (const index of [deckIndex.value - 1, deckIndex.value, deckIndex.value + 1]) {
+    const entry = recentCharts.value[index];
+    if (entry && !lostCharts.has(entry.path)) void ensureCover(entry);
+  }
+}
+
+function moveDeck(step: number) {
+  const next = deckIndex.value + step;
+  if (next < 0 || next >= recentCharts.value.length) return;
+  deckIndex.value = next;
+}
+
+watch(deckIndex, warmDeck);
+
+/** Clicking a side slide brings it to the middle; clicking the middle opens it. */
+function onSlideClick(index: number) {
+  if (index !== deckIndex.value) {
+    deckIndex.value = index;
+    return;
+  }
+  openRecent(recentCharts.value[index]);
+}
+
+function openRecent(entry: RecentChart | undefined) {
+  if (!entry) return;
+  if (lostCharts.has(entry.path)) {
+    toast(t('recent.lost'), 'error');
+    return;
+  }
+  void loadChart(entry.path);
+}
+
+/* ---------- Expanded history ---------- */
+
+const historyOpen = ref(false);
+const historyQuery = ref('');
+const historyInputRef = ref<HTMLInputElement>();
+/** Card whose delete affordance was revealed by a right-click. */
+const menuPath = ref<string | null>(null);
+
+const filteredHistory = computed(() => {
+  const q = historyQuery.value.trim().toLowerCase();
+  if (!q) return recentCharts.value;
+  return recentCharts.value.filter((entry) => [entry.name, entry.charter, entry.level].some((field) => field?.toLowerCase().includes(q)));
+});
+
+function openHistory() {
+  historyQuery.value = '';
+  menuPath.value = null;
+  historyOpen.value = true;
+  void nextTick(() => historyInputRef.value?.focus());
+  // The sheet shows every entry at once, so every cover is worth loading here.
+  for (const entry of recentCharts.value) if (!lostCharts.has(entry.path)) void ensureCover(entry);
+}
+
+function closeHistory() {
+  historyOpen.value = false;
+  menuPath.value = null;
+}
+
+function pickHistory(entry: RecentChart) {
+  if (lostCharts.has(entry.path)) {
+    toast(t('recent.lost'), 'error');
+    return;
+  }
+  closeHistory();
+  void loadChart(entry.path);
+}
+
+onMounted(async () => {
+  recentCharts.value = readRecent();
+  await checkHistory();
+});
 
 /** `WxH` → a compact "16:9"-style label; used on the render page. */
 function aspectText(width: string, height: string) {
@@ -649,80 +826,182 @@ function aspectText(width: string, height: string) {
          launcher is unmounted while a step is active — `v-if`, not `v-show`.
          ================================================================== -->
     <section v-if="!onStepPage" class="start-layer" :inert="showShortcuts">
-      <div class="start-scroll">
-        <div class="start-inner">
-          <!-- ---------- Hero ---------- -->
-          <header class="hero">
-            <div class="hero-text">
-              <h1 class="hero-title">{{ t('steps.choose') }}</h1>
-              <p class="hero-tagline">{{ t('hero.tagline') }}</p>
-            </div>
-          </header>
+      <div class="start-scroll" @click.self="menuPath = null">
+        <div class="choose-stage">
+          <!-- Expand: the whole history as a contact sheet, opened over this page. -->
+          <div class="stage-toolbar">
+            <mdui-tooltip :content="t('recent.expand')">
+              <mdui-button-icon class="stage-expand" @click="openHistory">
+                <mdui-icon-grid-view aria-hidden="true"></mdui-icon-grid-view>
+                <span class="md-sr-only">{{ t('recent.expand') }}</span>
+              </mdui-button-icon>
+            </mdui-tooltip>
+          </div>
 
-          <!-- ---------- Two cells: open, and what was open before ---------- -->
-          <div class="bento">
-            <!-- Primary: the two open actions, sized as the visual anchor. -->
-            <div class="bento-cell cell-open">
-              <h2 class="cell-title">{{ t('cards.open') }}</h2>
-              <p class="cell-sub">{{ t('cards.open-desc') }}</p>
-              <div class="open-row">
-                <button class="open-tile" type="button" @click="chooseChart(false)">
-                  <span class="md3-icon-badge md3-icon-badge-primary open-tile-icon">
-                    <mdui-icon-folder-zip--outlined></mdui-icon-folder-zip--outlined>
-                  </span>
-                  <span class="open-tile-text">
-                    <span class="md3-title-medium">{{ t('choose.archive') }}</span>
-                    <span class="md3-caption">.zip · .pez</span>
-                  </span>
-                </button>
-                <button class="open-tile" type="button" @click="chooseChart(true)">
-                  <span class="md3-icon-badge open-tile-icon">
-                    <mdui-icon-folder--outlined></mdui-icon-folder--outlined>
-                  </span>
-                  <span class="open-tile-text">
-                    <span class="md3-title-medium">{{ t('choose.folder') }}</span>
-                    <span class="md3-caption">{{ t('choose.folder-desc') }}</span>
-                  </span>
-                </button>
-              </div>
-            </div>
+          <!-- Clicking the page itself withdraws the right-click affordance. -->
+          <div class="stage-main" @click.self="menuPath = null">
+            <!-- ---------- Carousel ----------
+                 Every slide is stacked at the centre and offset by its distance
+                 from `deckIndex`, so the strip slides without measuring anything.
+                 The two neighbours stay visible but sit back behind a 67% surface
+                 veil, which is what makes the centre one read as chosen. -->
+            <div v-if="recentCharts.length" class="deck" role="group" :aria-label="t('recent.title')">
+              <button class="deck-arrow is-prev" type="button" :disabled="!canPrev" :aria-label="t('recent.prev')" @click="moveDeck(-1)">
+                <mdui-icon-chevron-left aria-hidden="true"></mdui-icon-chevron-left>
+              </button>
 
-            <!-- Recent charts: the highest-value content on a returning launch. -->
-            <div class="bento-cell cell-recent">
-              <div class="cell-head">
-                <h2 class="cell-title">{{ t('recent.title') }}</h2>
-                <mdui-tooltip v-if="recentCharts.length" :content="t('recent.clear')">
-                  <mdui-button-icon @click="clearRecent">
-                    <mdui-icon-delete-sweep--outlined aria-hidden="true"></mdui-icon-delete-sweep--outlined>
-                    <span class="md-sr-only">{{ t('recent.clear') }}</span>
+              <div class="deck-stage">
+                <button
+                  v-for="(item, i) in recentCharts"
+                  :key="item.path"
+                  type="button"
+                  class="slide"
+                  :class="{
+                    'is-active': i === deckIndex,
+                    'is-adjacent': Math.abs(i - deckIndex) === 1,
+                    'is-far': Math.abs(i - deckIndex) > 1,
+                    'is-lost': lostCharts.has(item.path),
+                  }"
+                  :style="{ '--i': i, '--active': deckIndex }"
+                  :aria-current="i === deckIndex ? 'true' : undefined"
+                  :aria-label="lostCharts.has(item.path) ? t('recent.lost') : item.name"
+                  :title="lostCharts.has(item.path) ? t('recent.lost') : t('recent.open')"
+                  @contextmenu.prevent="menuPath = item.path"
+                  @click="onSlideClick(i)">
+                  <span class="slide-cover">
+                    <img v-if="covers.get(item.path)" :src="covers.get(item.path)!" alt="" draggable="false" />
+                    <span v-else class="slide-cover-fallback">
+                      <mdui-icon-image class="slide-cover-icon" aria-hidden="true"></mdui-icon-image>
+                    </span>
+                  </span>
+                  <span class="slide-caption">
+                    <span class="slide-name">{{ item.name }}</span>
+                    <span class="slide-meta">{{ [item.level, item.charter].filter(Boolean).join(' · ') }}</span>
+                  </span>
+                  <!-- Right-click affordance, same as the sheet's: a bare white glyph
+                       over the artwork, only on the card that was right-clicked. -->
+                  <mdui-button-icon v-if="menuPath === item.path" class="slide-delete" :title="t('recent.remove')" @click.stop="forgetChart(item.path)">
+                    <mdui-icon-delete--outlined aria-hidden="true"></mdui-icon-delete--outlined>
+                    <span class="md-sr-only">{{ t('recent.remove') }}</span>
                   </mdui-button-icon>
-                </mdui-tooltip>
+                </button>
               </div>
 
-              <ul v-if="recentCharts.length" class="recent-list">
-                <li v-for="item in recentCharts" :key="item.path">
-                  <button class="recent-row" type="button" @click="loadChart(item.path)">
-                    <span class="md3-icon-badge recent-icon">
-                      <mdui-icon-description--outlined></mdui-icon-description--outlined>
-                    </span>
-                    <span class="recent-text">
-                      <span class="recent-name">{{ item.name }}</span>
-                      <span class="recent-meta">{{ [item.level, item.charter].filter(Boolean).join(' · ') || item.path }}</span>
-                    </span>
-                    <mdui-icon-chevron-right class="recent-chevron"></mdui-icon-chevron-right>
-                  </button>
-                </li>
-              </ul>
+              <button class="deck-arrow is-next" type="button" :disabled="!canNext" :aria-label="t('recent.next')" @click="moveDeck(1)">
+                <mdui-icon-chevron-right aria-hidden="true"></mdui-icon-chevron-right>
+              </button>
+            </div>
 
-              <div v-else class="recent-empty">
-                <mdui-icon-history--outlined class="recent-empty-icon"></mdui-icon-history--outlined>
-                <span class="md3-caption">{{ t('recent.empty') }}</span>
-              </div>
+            <!-- No history yet: the open actions are the only thing worth saying. -->
+            <div v-else class="deck-empty">
+              <mdui-icon-history--outlined class="deck-empty-icon" aria-hidden="true"></mdui-icon-history--outlined>
+              <p class="md3-body">{{ t('recent.empty') }}</p>
+            </div>
+
+            <!-- ---------- Open actions ----------
+                 One container, two halves: the pair reads as the page's single
+                 primary decision, and each half lifts under the pointer. -->
+            <div class="open-panel">
+              <button class="open-action" type="button" @click="chooseChart(false)">
+                <span class="open-action-icon">
+                  <mdui-icon-folder-zip--outlined aria-hidden="true"></mdui-icon-folder-zip--outlined>
+                </span>
+                <span class="open-action-text">
+                  <span class="open-action-title">{{ t('choose.archive') }}</span>
+                  <span class="open-action-sub">.zip · .pez</span>
+                </span>
+              </button>
+              <button class="open-action" type="button" @click="chooseChart(true)">
+                <span class="open-action-icon">
+                  <mdui-icon-folder--outlined aria-hidden="true"></mdui-icon-folder--outlined>
+                </span>
+                <span class="open-action-text">
+                  <span class="open-action-title">{{ t('choose.folder') }}</span>
+                  <span class="open-action-sub">{{ t('choose.folder-desc') }}</span>
+                </span>
+              </button>
             </div>
           </div>
         </div>
       </div>
     </section>
+
+    <!-- ==================================================================
+         Expanded history.
+
+         Covers the whole content area (the app rail is outside this view and
+         stays put) with the contact-sheet treatment borrowed from Batch Render:
+         square tiles, no gutters, caption on the artwork. Click opens, right-click
+         reveals the delete affordance, Esc goes back.
+         ================================================================== -->
+    <Transition name="fade">
+      <section v-if="historyOpen" class="history-layer" role="dialog" aria-modal="true" :aria-label="t('recent.title')">
+        <div class="history-scroll" @click.self="menuPath = null">
+          <div v-if="!recentCharts.length" class="history-empty">
+            <mdui-icon-history--outlined class="history-empty-icon" aria-hidden="true"></mdui-icon-history--outlined>
+            <p class="md3-body">{{ t('recent.empty') }}</p>
+          </div>
+          <div v-else-if="!filteredHistory.length" class="history-empty">
+            <mdui-icon-search class="history-empty-icon" aria-hidden="true"></mdui-icon-search>
+            <p class="md3-body">{{ t('recent.no-match') }}</p>
+          </div>
+
+          <div v-else class="history-grid">
+            <article
+              v-for="item in filteredHistory"
+              :key="item.path"
+              class="history-card"
+              :class="{ 'is-lost': lostCharts.has(item.path) }"
+              role="button"
+              tabindex="0"
+              :aria-label="lostCharts.has(item.path) ? t('recent.lost') : item.name"
+              :aria-disabled="lostCharts.has(item.path) ? 'true' : undefined"
+              :title="lostCharts.has(item.path) ? t('recent.lost') : item.name"
+              @click="pickHistory(item)"
+              @contextmenu.prevent="menuPath = item.path"
+              @keydown.enter.prevent="pickHistory(item)"
+              @keydown.space.prevent="pickHistory(item)">
+              <div class="history-media">
+                <img v-if="covers.get(item.path)" class="history-image" :src="covers.get(item.path)!" alt="" draggable="false" loading="lazy" decoding="async" />
+                <mdui-icon-image v-else class="history-media-icon" aria-hidden="true"></mdui-icon-image>
+              </div>
+              <span class="history-veil"></span>
+
+              <mdui-button-icon v-if="menuPath === item.path" class="history-delete" :title="t('recent.remove')" @click.stop="forgetChart(item.path)">
+                <mdui-icon-delete--outlined aria-hidden="true"></mdui-icon-delete--outlined>
+                <span class="md-sr-only">{{ t('recent.remove') }}</span>
+              </mdui-button-icon>
+
+              <span class="history-caption">
+                <span class="history-name">{{ item.name }}</span>
+                <span class="history-meta">{{ item.level }}</span>
+              </span>
+            </article>
+          </div>
+        </div>
+
+        <!-- Footer, on the same baseline as Batch Render's: the sheet is a grid of
+             pictures, so the controls belong on the page edge below it rather than
+             in a bar competing with the first row of covers. -->
+        <footer class="history-foot">
+          <mdui-tooltip :content="t('close')">
+            <mdui-button-icon class="history-back" @click="closeHistory">
+              <mdui-icon-arrow-back aria-hidden="true"></mdui-icon-arrow-back>
+              <span class="md-sr-only">{{ t('close') }}</span>
+            </mdui-button-icon>
+          </mdui-tooltip>
+
+          <input
+            ref="historyInputRef"
+            v-model="historyQuery"
+            class="history-input"
+            type="text"
+            role="searchbox"
+            :placeholder="t('recent.search')"
+            :aria-label="t('recent.search')" />
+        </footer>
+      </section>
+    </Transition>
 
     <!-- ==================================================================
          Steps 1..3 — plain pages.
@@ -900,14 +1179,7 @@ function aspectText(width: string, height: string) {
 
     <!-- Shortcut reference. Its own floating layer, so it stacks above the wizard. -->
     <Transition name="fade">
-      <div
-        v-if="showShortcuts"
-        class="overlay"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="shortcut-title"
-        v-focus-trap="showShortcuts"
-        @click.self="showShortcuts = false">
+      <div v-if="showShortcuts" class="overlay" role="dialog" aria-modal="true" aria-labelledby="shortcut-title" v-focus-trap="showShortcuts" @click.self="showShortcuts = false">
         <div class="overlay-card shortcut-card">
           <div class="shortcut-head">
             <h3 id="shortcut-title" class="md3-title-large">{{ t('shortcuts.title') }}</h3>
@@ -969,6 +1241,18 @@ function aspectText(width: string, height: string) {
    ============================================================ */
 
 .render-container {
+  /* Same corner settings as Batch Render (`.batch-layout`): this screen is a wall
+     of pictures, so pills become soft rectangles and surfaces lose the stock
+     extra-large sweep. Overriding the tokens here reaches every surface in the
+     view — launcher, carousel, step pages and the history sheet — and into mdui's
+     shadow roots, which read the same custom properties. */
+  --mdui-shape-corner-extra-small: 2px;
+  --mdui-shape-corner-small: 4px;
+  --mdui-shape-corner-medium: 6px;
+  --mdui-shape-corner-large: 8px;
+  --mdui-shape-corner-extra-large: 10px;
+  --mdui-shape-corner-full: 8px;
+
   position: relative;
   display: flex;
   flex-direction: column;
@@ -979,6 +1263,10 @@ function aspectText(width: string, height: string) {
 
 /* ============================================================
    Layer 0 — Start screen
+
+   One centred column: the history carousel, then the two open actions. The
+   expand button sits in the top-right corner, on the page rather than in a bar,
+   so nothing competes with the carousel for the top edge.
    ============================================================ */
 .start-layer {
   position: absolute;
@@ -992,141 +1280,293 @@ function aspectText(width: string, height: string) {
   scroll-behavior: smooth;
 }
 
-/* Bounded measure, matching the settings pane so switching between the
-   launcher and ConfigView does not shift the content edges. */
-.start-inner {
+.choose-stage {
   display: flex;
   flex-direction: column;
-  gap: 28px;
-  padding: 32px 32px 40px;
-  max-width: 1200px;
-  margin: 0 auto;
   min-height: 100%;
-  width: 100%;
+  padding: 8px 8px 32px;
 }
 
-/* ---------- Hero ---------- */
-.hero {
+.stage-toolbar {
   display: flex;
-  align-items: flex-end;
-  justify-content: space-between;
-  gap: 24px;
-  flex-wrap: wrap;
+  justify-content: flex-end;
+  flex-shrink: 0;
 }
 
-.hero-text {
-  min-width: 0;
-}
-
-.hero-title {
-  margin: 0;
-  font-size: var(--mdui-typescale-display-small-size);
-  font-weight: var(--mdui-typescale-display-small-weight);
-  line-height: var(--mdui-typescale-display-small-line-height);
-  letter-spacing: -0.01em;
-  color: rgb(var(--mdui-color-on-surface));
-}
-
-.hero-tagline {
-  margin: 6px 0 0;
-  max-width: 46ch;
-  font-size: var(--mdui-typescale-body-large-size);
-  line-height: var(--mdui-typescale-body-large-line-height);
-  color: rgb(var(--mdui-color-on-surface-variant));
-}
-
-/* ---------- Bento grid ----------
-   Two columns, equal height.
-
-   `stretch` rather than `start`: a row whose two cards end at different heights
-   reads as unfinished, and the reference layout keeps its blocks rectangular.
-   The shorter card centres its own content instead of stretching its controls —
-   `.cell-open` below — so equal height never means an oversized button. */
-.bento {
-  display: grid;
-  grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr);
-  align-items: stretch;
-  gap: 20px;
-  min-height: 0;
-}
-
-/* The open cell is the shorter of the two, so its stack centres in the row's
-   height. Its tiles keep their intrinsic size — only the whitespace grows. */
-.cell-open {
-  justify-content: center;
-}
-
-.bento-cell {
+/* `justify-content: center` with `min-height: 100%` above keeps the pair centred
+   in whatever height the window has, and lets them scroll from the top once the
+   window is too short — a fixed centring would cut the label off. */
+.stage-main {
+  flex: 1;
   display: flex;
   flex-direction: column;
-  gap: 12px;
-  padding: 20px;
-  background-color: rgb(var(--mdui-color-surface-container-low));
-  border-radius: var(--mdui-shape-corner-extra-large);
+  align-items: center;
+  justify-content: center;
+  gap: 20px;
+  padding: 0 24px;
   min-width: 0;
-  /* Colour is an effect and the corner radius is a shape, so they run on
-     different MD3 clocks. */
-  transition-property: background-color, border-radius;
-  transition-duration: var(--app-motion-duration-effects-default), var(--app-motion-duration-spatial-slow);
-  transition-timing-function: var(--app-motion-spring-effects-default), var(--app-motion-spring-spatial-slow);
-
-  /* The two cells rise in sequence behind the hero. */
-  @include mo.enter-rise(16px);
-  @include mo.stagger(2, 60ms, 40ms);
 }
 
-.bento-cell:hover {
-  background-color: rgb(var(--mdui-color-surface-container));
+/* ---------- Carousel ----------
+   A film strip: every slide is pinned to the stage's centre and shifted left or
+   right by its distance from the current index. The neighbours are *much*
+   smaller than the card in the middle — small cover-only tiles peeking in from
+   each side, which is what keeps the strip compact. The arithmetic is pure CSS
+   (`--i` and `--active` are bound per slide), so stepping through the history
+   re-renders one class and the browser animates the rest — no measuring, no
+   scroll synchronisation. */
+.deck {
+  --w: 320px;
+  /* How much smaller a neighbour is. The centre card keeps scale 1; this is the
+     number that decides how "compact" the strip looks. */
+  --side-scale: 0.72;
+  /* The centre card runs *over* its neighbours instead of standing beside them:
+     it covers this share of each side tile, so the three cards interlock. */
+  --side-overlap: 0.3;
+  /* Centre-to-centre distance: half of each card's *scaled* width, minus the
+     overlap the centre card takes out of the neighbour. */
+  --step: calc(var(--w) / 2 + (var(--w) * var(--side-scale)) / 2 - var(--w) * var(--side-scale) * var(--side-overlap));
+
+  position: relative;
+  /* Only as wide as the strip plus the arrows: a full-width deck would leave the
+     arrows floating far out in the page, detached from the tiles they step between. */
+  width: 100%;
+  max-width: calc(2 * var(--step) + var(--w) * var(--side-scale) + 136px);
+  margin-inline: auto;
 }
 
-.cell-head {
+.deck-stage {
+  position: relative;
+  width: 100%;
+  height: 292px;
+  /* The neighbours are clipped by the stage edges — that crop is what tells the
+     user the strip continues — and the far slides are stacked off to the side
+     where they would otherwise widen the page. */
+  overflow: hidden;
+}
+
+/* Floating over the strip's ends rather than sitting in the flow: the arrows
+   belong to the carousel, and reserving a column for them would pull the cards
+   off-centre in a wide window. */
+.deck-arrow {
+  position: absolute;
+  top: 50%;
+  z-index: 3;
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-
-.cell-title {
-  margin: 0;
-  font-size: var(--mdui-typescale-title-medium-size);
-  font-weight: var(--mdui-typescale-title-medium-weight);
-  line-height: var(--mdui-typescale-title-medium-line-height);
+  justify-content: center;
+  width: 48px;
+  height: 48px;
+  padding: 0;
+  border: none;
+  border-radius: var(--mdui-shape-corner-full);
+  background-color: rgba(var(--mdui-color-surface-container-highest), 0.92);
+  box-shadow: var(--mdui-elevation-level1);
   color: rgb(var(--mdui-color-on-surface));
+  font-size: 1.5rem;
+  cursor: pointer;
+  transform: translateY(-50%);
+  transition-property: transform, box-shadow, opacity;
+  transition-duration: var(--app-motion-duration-bouncy), var(--app-motion-duration-effects-default), var(--app-motion-duration-effects-fast);
+  transition-timing-function:
+    var(--app-motion-spring-bouncy, var(--mdui-motion-easing-emphasized-decelerate)), var(--app-motion-spring-effects-default, var(--mdui-motion-easing-standard)),
+    var(--app-motion-spring-effects-fast, var(--mdui-motion-easing-standard));
 }
 
-.cell-sub {
-  margin: 0;
-  font-size: var(--mdui-typescale-body-small-size);
-  line-height: var(--mdui-typescale-body-small-line-height);
+.deck-arrow.is-prev {
+  inset-inline-start: 12px;
+}
+
+.deck-arrow.is-next {
+  inset-inline-end: 12px;
+}
+
+.deck-arrow:hover {
+  transform: translateY(-50%) scale(1.06);
+  box-shadow: var(--mdui-elevation-level2);
+}
+
+.deck-arrow:active {
+  transform: translateY(-50%) scale(0.94);
+}
+
+.deck-arrow:focus-visible {
+  outline: 2px solid rgb(var(--mdui-color-primary));
+  outline-offset: 2px;
+}
+
+.deck-arrow[disabled] {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.slide {
+  @include st.interactive;
+
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: var(--w);
+  padding: 0;
+  border: none;
+  border-radius: var(--mdui-shape-corner-extra-large);
+  background-color: rgb(var(--mdui-color-surface-container-low));
+  color: inherit;
+  font: inherit;
+  text-align: start;
+  overflow: hidden;
+  z-index: 1;
+
+  transform: translate(-50%, -50%) translateY(var(--slide-lift, 0px)) translateX(calc((var(--i) - var(--active)) * var(--step))) scale(var(--side-scale));
+
+  /* Position and size are spatial and may overshoot; the fade is an effect and
+     must not. Two categories, two clocks — hence the explicit per-property
+     transitions instead of one shared `transition`. */
+  transition-property: transform, opacity, box-shadow;
+  transition-duration: var(--app-motion-duration-spatial-default), var(--app-motion-duration-effects-fast), var(--app-motion-duration-effects-default);
+  transition-timing-function:
+    var(--app-motion-spring-spatial-default, var(--mdui-motion-easing-emphasized-decelerate)), var(--app-motion-spring-effects-fast, var(--mdui-motion-easing-standard)),
+    var(--app-motion-spring-effects-default, var(--mdui-motion-easing-standard));
+}
+
+.slide.is-active {
+  z-index: 2;
+  opacity: 1;
+  box-shadow: var(--mdui-elevation-level2);
+  transform: translate(-50%, -50%) translateX(calc((var(--i) - var(--active)) * var(--step))) scale(1);
+}
+
+/* The neighbours are pushed back by opacity rather than a veil: at this size
+   they are cover-only tiles, and dimming the whole tile is what makes the centre
+   one read as the chosen card. They also ride high by half the caption row: the
+   centre card's caption sits *under* its artwork, so aligning the tile centres
+   would leave the neighbours looking sagged against the artwork itself. */
+.slide.is-adjacent {
+  --slide-lift: -1.875rem;
+  opacity: 0.5;
+}
+
+/* Slides beyond the two neighbours are parked off-stage; `visibility` rather
+   than `display` keeps the transition that brings them back. */
+.slide.is-far {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.slide.is-lost .slide-cover {
+  filter: grayscale(1) brightness(0.72);
+}
+
+.slide-cover {
+  display: block;
+  aspect-ratio: 16 / 10;
+  background-color: rgb(var(--mdui-color-surface-container-high));
+}
+
+.slide-cover img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  -webkit-user-drag: none;
+}
+
+.slide-cover-fallback {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 100%;
+}
+
+.slide-cover-icon {
+  font-size: 2.25rem;
+  color: rgba(var(--mdui-color-on-surface-variant), 0.55);
+}
+
+.slide-caption {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 12px 16px 14px;
+  /* Collapses on the neighbours: a scaled-down name would be unreadable, and the
+     tile reads better as pure artwork. Animating `max-height` rather than
+     switching display keeps the card from jumping when it becomes the centre
+     one — the card is centred by a translate, so it grows outwards evenly. */
+  max-height: 4rem;
+  overflow: hidden;
+  transition-property: max-height, padding, opacity;
+  transition-duration: var(--app-motion-duration-spatial-default), var(--app-motion-duration-spatial-default), var(--app-motion-duration-effects-fast);
+  transition-timing-function:
+    var(--app-motion-spring-spatial-default, var(--mdui-motion-easing-emphasized-decelerate)),
+    var(--app-motion-spring-spatial-default, var(--mdui-motion-easing-emphasized-decelerate)), var(--app-motion-spring-effects-fast, var(--mdui-motion-easing-standard));
+}
+
+.slide:not(.is-active) .slide-caption {
+  max-height: 0;
+  padding-block: 0;
+  opacity: 0;
+}
+
+.slide-name {
+  font-size: var(--mdui-typescale-title-small-size);
+  font-weight: var(--mdui-typescale-title-small-weight);
+  line-height: 1.25;
+  color: rgb(var(--mdui-color-on-surface));
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.slide-meta {
+  min-height: 1em;
+  font-size: var(--mdui-typescale-label-small-size);
+  line-height: 1.3;
   color: rgb(var(--mdui-color-on-surface-variant));
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
-/* ---------- Open tiles ----------
-   Plain <button>s rather than `<mdui-card clickable>`: these are the single most
-   important controls on the screen, and a real button keeps the keyboard and
-   screen-reader semantics (mdui's card only fakes the ripple).
-
-   Deliberately *not* `flex: 1`: the tiles are sized to their content so the card
-   hugs them. Letting them stretch made two short labels occupy ~700px of empty
-   height, which read as a broken layout rather than as a large target.
-
-   No `margin-top` either: the cell centres its whole stack, and an extra offset
-   here would push the centred block off-centre. */
-.open-row {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
+/* ---------- Empty history ---------- */
+.deck-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
   gap: 12px;
+  min-height: 220px;
+  text-align: center;
 }
 
-.open-tile {
+.deck-empty-icon {
+  font-size: 2.5rem;
+  color: rgb(var(--mdui-color-outline));
+}
+
+/* ---------- Open actions ----------
+   One container, two halves. The pair is the page's single decision, so it is
+   drawn as one surface with a shared frame rather than two loose buttons; each
+   half lifts under the pointer. */
+.open-panel {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  width: 100%;
+  max-width: 560px;
+  padding: 10px;
+  border-radius: var(--mdui-shape-corner-extra-large);
+  background-color: rgb(var(--mdui-color-surface-container-low));
+}
+
+.open-action {
   @include st.interactive;
 
   display: flex;
   align-items: center;
-  gap: 14px;
-  padding: 14px 16px;
-  /* MD3 minimum touch target. */
-  min-height: 48px;
+  gap: 12px;
+  padding: 12px 16px;
+  min-height: 60px;
   border: none;
   border-radius: var(--mdui-shape-corner-large);
   background-color: rgb(var(--mdui-color-surface-container-high));
@@ -1134,141 +1574,275 @@ function aspectText(width: string, height: string) {
   font: inherit;
   text-align: start;
 
-  /* Per-property timing rather than one shared transition: `transform` carries
-     the press/release bounce so it runs on the bouncy spring, while the hover
-     lift's shadow settles on the calmer spatial one. A single transition would
-     have forced both onto the same curve, and the bouncier of the two would win
-     on `transform` alone — flattening the press feedback. */
-  transform: scale(1);
+  transform: translateY(0);
   transition-property: transform, box-shadow;
   transition-duration: var(--app-motion-duration-bouncy), var(--app-motion-duration-spatial-default);
   transition-timing-function:
     var(--app-motion-spring-bouncy, var(--mdui-motion-easing-emphasized-decelerate)), var(--app-motion-spring-spatial-default, var(--mdui-motion-easing-emphasized-decelerate));
 }
 
-/* The lift is the tile's own hover feedback; the state layer adds the MD3
-   overlay on top of it. */
-.open-tile:hover {
-  transform: translateY(-2px);
+/* The lift is the asked-for affordance: the pointer rests on one button and that
+   one button alone rises. */
+.open-action:hover {
+  transform: translateY(-3px);
   box-shadow: var(--mdui-elevation-level2);
 }
 
-/* Pressing contracts quickly on the accelerate curve; releasing hands back to
-   the bouncy spring declared above, which is what makes the tile pop. */
-.open-tile:active {
-  transform: scale(0.97);
+.open-action:active {
+  transform: translateY(-1px) scale(0.985);
   transition-duration: var(--mdui-motion-duration-short3), var(--app-motion-duration-effects-fast);
   transition-timing-function: var(--mdui-motion-easing-standard-accelerate), var(--mdui-motion-easing-standard);
 }
 
-.open-tile-icon {
-  width: 2.75rem;
-  height: 2.75rem;
-  font-size: 1.375rem;
+.open-action-icon {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: 2.5rem;
+  height: 2.5rem;
+  border-radius: var(--mdui-shape-corner-full);
+  background-color: rgb(var(--mdui-color-secondary-container));
+  color: rgb(var(--mdui-color-on-secondary-container));
+  font-size: 1.25rem;
 }
 
-.open-tile-text {
+.open-action-text {
   display: flex;
   flex-direction: column;
   gap: 2px;
   min-width: 0;
 }
 
-/* ---------- Recent charts ----------
-   Capped so the card cannot grow without bound as history accumulates; beyond a
-   handful of entries the list scrolls inside the card. */
-.recent-list {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  max-height: 340px;
-  overflow-y: auto;
-  min-height: 0;
-}
-
-.recent-row {
-  @include st.interactive;
-  @include mo.press-scale(0.98);
-
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  width: 100%;
-  /* MD3 two-line list item: 56dp tall with 16dp leading padding. Hand-rolled
-     rather than `<mdui-list-item>` because that renders a non-focusable <div>,
-     and these rows are the primary way back into a chart — a real <button>
-     keeps them keyboard-operable. */
-  min-height: 56px;
-  padding: 8px 16px;
-  border: none;
-  border-radius: var(--mdui-shape-corner-large);
-  background-color: transparent;
-  color: inherit;
-  font: inherit;
-  text-align: start;
-}
-
-/* Recent charts rise in sequence, so the list reads as assembling itself rather
-   than blinking into place. Delays stop at 8 entries; beyond that the rows enter
-   together rather than trailing in. */
-.recent-list li {
-  @include mo.enter-rise(8px);
-  @include mo.stagger(8, 45ms, 60ms);
-}
-
-.recent-icon {
-  width: 2.25rem;
-  height: 2.25rem;
-  font-size: 1.1rem;
-}
-
-.recent-text {
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-  flex: 1;
-}
-
-.recent-name {
-  font-size: var(--mdui-typescale-body-medium-size);
-  line-height: var(--mdui-typescale-body-medium-line-height);
+.open-action-title {
+  font-size: var(--mdui-typescale-title-small-size);
+  font-weight: var(--mdui-typescale-title-small-weight);
+  line-height: 1.3;
   color: rgb(var(--mdui-color-on-surface));
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
-.recent-meta {
-  font-size: var(--mdui-typescale-body-small-size);
-  line-height: var(--mdui-typescale-body-small-line-height);
+.open-action-sub {
+  font-size: var(--mdui-typescale-label-small-size);
+  line-height: 1.3;
   color: rgb(var(--mdui-color-on-surface-variant));
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.recent-chevron {
-  flex-shrink: 0;
-  color: rgb(var(--mdui-color-outline));
+/* ============================================================
+   Expanded history — contact sheet
+
+   Covers the whole content area (the app rail lives outside this view and
+   stays put). Square tiles, no gutters: the picture edge is the separation,
+   which is what makes a wall of covers read as one sheet.
+   ============================================================ */
+.history-layer {
+  position: absolute;
+  inset: 0;
+  z-index: 30;
+  display: flex;
+  flex-direction: column;
+  /* The same page margin Batch Render gives its sheet, so the two grids line up
+     when the user steps between them. */
+  height: 100%;
+  padding: 20px;
+  box-sizing: border-box;
+  background-color: rgb(var(--mdui-color-surface));
 }
 
-.recent-empty {
+.history-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+}
+
+/* Controls sit under the sheet, on the page itself — Batch Render's footer, moved
+   into this view: an outlined field rather than a filled one, because the wall of
+   covers is already the loud thing here. */
+.history-foot {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-shrink: 0;
+  padding: 8px 0 0;
+  height: 44px;
+  box-sizing: content-box;
+}
+
+/* Leaving the sheet is a step back, not a way to clear the query, so the back
+   button stands outside the field at its leading edge. */
+.history-back {
+  flex-shrink: 0;
+}
+
+.history-input {
+  flex: 1 1 auto;
+  min-width: 120px;
+  height: 100%;
+  padding: 0 12px;
+  border: 1px solid rgb(var(--mdui-color-outline-variant));
+  border-radius: var(--mdui-shape-corner-full);
+  background-color: transparent;
+  color: rgb(var(--mdui-color-on-surface));
+  font-family: inherit;
+  font-size: var(--mdui-typescale-body-medium-size);
+  transition-property: border-color;
+  transition-duration: var(--mdui-motion-duration-short4);
+  transition-timing-function: var(--mdui-motion-easing-standard);
+}
+
+.history-input:focus-visible {
+  outline: 2px solid rgb(var(--mdui-color-primary));
+  outline-offset: 2px;
+  border-color: rgb(var(--mdui-color-primary));
+}
+
+.history-input::placeholder {
+  color: rgb(var(--mdui-color-on-surface-variant));
+}
+
+.history-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(160px, 1fr));
+  gap: 2px;
+}
+
+.history-empty {
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 10px;
-  flex: 1;
-  min-height: 140px;
+  gap: 16px;
+  min-height: 60vh;
   text-align: center;
 }
 
-.recent-empty-icon {
-  font-size: 2.5rem;
+.history-empty-icon {
+  font-size: 4rem;
   color: rgb(var(--mdui-color-outline));
+}
+
+.history-card {
+  position: relative;
+  aspect-ratio: 1;
+  overflow: hidden;
+  background-color: rgb(var(--mdui-color-surface-container-high));
+  cursor: pointer;
+  user-select: none;
+  contain: layout paint style;
+}
+
+.history-card:focus-visible {
+  outline: 2px solid rgb(var(--mdui-color-primary));
+  outline-offset: -2px;
+}
+
+/* Lost charts stay in the list — the file may be coming back — but they are
+   visibly dead and refuse to open. */
+.history-card.is-lost {
+  cursor: not-allowed;
+}
+
+.history-card.is-lost .history-media {
+  filter: grayscale(1) brightness(0.7);
+}
+
+.history-media {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  @include mo.bouncy(transform);
+}
+
+.history-card:hover .history-media {
+  transform: scale(1.04);
+}
+
+.history-image {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  /* Off, so the picture can never become the target of a native image drag. */
+  pointer-events: none;
+  -webkit-user-drag: none;
+}
+
+.history-media-icon {
+  font-size: 2rem;
+  color: rgba(var(--mdui-color-on-surface-variant), 0.55);
+}
+
+.history-veil {
+  position: absolute;
+  inset: auto 0 0;
+  height: 56%;
+  pointer-events: none;
+  background: linear-gradient(to top, rgba(0, 0, 0, 0.74), rgba(0, 0, 0, 0.34) 46%, transparent);
+}
+
+.history-caption {
+  position: absolute;
+  inset: auto 0 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding: 8px 10px;
+  pointer-events: none;
+  color: #fff;
+}
+
+.history-name {
+  font-size: var(--mdui-typescale-title-small-size);
+  font-weight: 500;
+  line-height: 1.25;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.history-meta {
+  font-size: var(--mdui-typescale-label-small-size);
+  color: rgba(255, 255, 255, 0.72);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Right-click affordance: a bare white glyph over the artwork, fading in rather
+   than popping. */
+.slide-delete {
+  position: absolute;
+  top: 0;
+  inset-inline-end: 0;
+  z-index: 3;
+  --mdui-color-on-surface-variant: 255, 255, 255;
+  filter: drop-shadow(0 1px 3px rgba(0, 0, 0, 0.8));
+  animation: history-delete-in var(--app-motion-duration-effects-fast) var(--mdui-motion-easing-standard);
+}
+
+.history-delete {
+  position: absolute;
+  top: 0;
+  inset-inline-end: 0;
+  --mdui-color-on-surface-variant: 255, 255, 255;
+  filter: drop-shadow(0 1px 3px rgba(0, 0, 0, 0.8));
+  animation: history-delete-in var(--app-motion-duration-effects-fast) var(--mdui-motion-easing-standard);
+}
+
+@keyframes history-delete-in {
+  from {
+    opacity: 0;
+    transform: scale(0.82);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
 }
 
 /* ============================================================
@@ -1760,25 +2334,35 @@ function aspectText(width: string, height: string) {
 
 /* Compact (< 600px): single column. */
 @include bp.compact {
-  .start-inner {
-    padding: 16px 16px 24px;
-    gap: 16px;
+  /* The carousel shrinks with the window rather than clipping the neighbours:
+     at phone width a single card plus a sliver of each side is all that fits. */
+  .deck {
+    --w: 232px;
   }
-  .bento {
+  .deck-stage {
+    height: 226px;
+  }
+  .deck-arrow {
+    display: none;
+  }
+  .stage-main {
+    gap: 14px;
+    padding: 0 12px;
+  }
+  .open-panel {
     grid-template-columns: 1fr;
   }
-  .cell-open {
-    grid-column: span 1;
+  .history-layer {
+    /* `<mdui-navigation-bar>` is `position: fixed; height: 5rem` and the main area
+       keeps its full height behind it, so a footer pinned to the bottom of the
+       content area lands underneath the bar. Reserve the bar's height here. */
+    padding: 12px 12px calc(12px + 5rem);
   }
-  .open-row {
-    grid-template-columns: 1fr;
+  .choose-stage {
+    padding: 8px 8px calc(32px + 5rem);
   }
-  .hero {
-    align-items: flex-start;
-  }
-  .hero-title {
-    font-size: var(--mdui-typescale-headline-large-size);
-    line-height: var(--mdui-typescale-headline-large-line-height);
+  .history-grid {
+    grid-template-columns: repeat(auto-fill, minmax(120px, 1fr));
   }
   .page-bar {
     height: 56px;
@@ -1814,19 +2398,21 @@ function aspectText(width: string, height: string) {
   .config-controls .field-toggle {
     grid-column: 1 / -1;
   }
-  .bento {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
+  .deck {
+    --w: 280px;
   }
-  .cell-open {
-    grid-column: span 2;
+  .deck-stage {
+    height: 262px;
   }
 }
 
 /* Expanded (≥ 840px): roomier gutters. */
 @include bp.expanded {
-  .start-inner {
-    padding: 36px 40px 48px;
-    gap: 24px;
+  .deck {
+    --w: 360px;
+  }
+  .deck-stage {
+    height: 320px;
   }
   .page-bar {
     padding: 0 24px 0 12px;
