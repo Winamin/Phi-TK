@@ -231,7 +231,7 @@ fn is_the_only_instance() -> bool {
 fn exit_program() {
     std::process::exit(0);
 }
-
+#[tauri::command]
 fn chart_exists(path: PathBuf) -> bool {
     path.exists()
 }
