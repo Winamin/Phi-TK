@@ -316,17 +316,19 @@ function cardDepth(key: string) {
   };
 }
 
-const CARD_WIDTH_RATIO = 0.62;
 const CARD_MIN_WIDTH = 420;
+/* A form is read, not scanned: past this the sheet only stretches its own fields
+   and the two groups per row drift apart. */
+const CARD_MAX_WIDTH = 1180;
 
-/** The window, tracked because the card's width is a share of it. */
-const viewport = reactive({ width: window.innerWidth });
-
-function syncViewport() {
-  viewport.width = window.innerWidth;
-}
-
-const cardWidth = computed(() => Math.min(Math.max(CARD_MIN_WIDTH, Math.round(viewport.width * CARD_WIDTH_RATIO)), viewport.width - 32));
+/**
+ * The pane, tracked because the sheet *is* the page — it spends everything the
+ * pane can give, rather than a share of the window. A window share was measured
+ * against the rail as well, so a narrow window (800px, where the rail is a third
+ * of the width) left the card floating in a pane twice its size.
+ */
+const paneEl = ref<HTMLElement>();
+const paneWidth = ref(0);
 
 type PeekSide = 'top' | 'right';
 
@@ -337,6 +339,9 @@ const PEEK_SPREAD = 14;                          // offset per sheet, peeked
 const RIM_REACH = PEEK_SPREAD * FAN_LAYERS;      // how wide the open band is
 const PEEK_DURATION = '180ms';                   // answers inside the slow spring
 const TAB_STAGGER = 45;                          // ms between one sheet's name and the next
+
+/** The fan's rim takes its own slice of the pane; the front sheet fills the rest. */
+const cardWidth = computed(() => Math.max(CARD_MIN_WIDTH, Math.min(paneWidth.value - FAN_GUTTER, CARD_MAX_WIDTH)));
 
 const stackEl = ref<HTMLElement>();
 
@@ -419,6 +424,7 @@ const indicator = reactive({ x: 0, y: 0, width: 0, height: 0 });
 const indicatorReady = ref(false);
 
 let railObserver: ResizeObserver | undefined;
+let paneObserver: ResizeObserver | undefined;
 const railTimers: number[] = [];
 
 function setRailItemRef(key: string) {
@@ -458,8 +464,15 @@ function settleIndicator() {
 watch(activeCategory, () => void nextTick(settleIndicator));
 
 onMounted(() => {
-  syncViewport();
-  window.addEventListener('resize', syncViewport);
+  /* The pane is measured rather than derived from the window: the rail's width
+     follows the locale's labels, so only the pane knows what the sheet may spend.
+     `contentRect` is read before paint, so the card never shows at its fallback
+     width first. */
+  paneObserver = new ResizeObserver(([entry]) => {
+    if (entry) paneWidth.value = entry.contentRect.width;
+  });
+  if (paneEl.value) paneObserver.observe(paneEl.value);
+
   railObserver = new ResizeObserver(() => updateIndicator());
   if (railEl.value) railObserver.observe(railEl.value);
   for (const el of railItemEls.values()) railObserver.observe(el);
@@ -475,12 +488,13 @@ onMounted(() => {
 });
 
 onUnmounted(() => {
-  window.removeEventListener('resize', syncViewport);
   window.removeEventListener('resize', settleIndicator);
   for (const id of railTimers) window.clearTimeout(id);
   railTimers.length = 0;
   railObserver?.disconnect();
   railObserver = undefined;
+  paneObserver?.disconnect();
+  paneObserver = undefined;
 });
 
 const resolution = ref('1920x1080');
@@ -1043,7 +1057,7 @@ async function replacePreset() {
       </div>
     </nav>
 
-    <div class="config-pane" :style="paneStyle" @pointermove="onPanePointerMove" @pointerleave="onPanePointerLeave" @click="onStackClick">
+    <div ref="paneEl" class="config-pane" :style="paneStyle" @pointermove="onPanePointerMove" @pointerleave="onPanePointerLeave" @click="onStackClick">
       <div
         ref="stackEl"
         class="stack-area"
@@ -1706,8 +1720,9 @@ async function replacePreset() {
    sheet stays exactly on the box. */
 .stack-area {
   position: relative;
-  /* Width comes from the script (see `cardWidth`); the height is the pane's, so the
-     sheet keeps filling the page vertically. */
+  /* Width comes from the script (see `cardWidth`: the pane's width less the rim), so
+     the sheet fills the pane and the rim lives in the pane's own trailing edge; the
+     height is the pane's, so the sheet keeps filling the page vertically. */
   flex: 1;
   min-height: 0;
   margin: 16px auto 20px;
@@ -1764,8 +1779,8 @@ async function replacePreset() {
    Each sheet writes its own name on the paper the fan uncovers: bare ink, no chip,
    no fill, and only while the stack is peeked. A strip is barely `FAN_STEP` wide,
    so the name runs *along* the exposed edge — down it on the trailing rim, across
-   it on the top rim — and both sit clear of the 28px corner radius, which would
-   otherwise clip text tucked into the corner. */
+   it on the top rim, where every sheet lines up on the same diagonal. Both sit
+   clear of the 28px corner radius, which would clip text tucked into the corner. */
 .sheet-tab {
   position: absolute;
   right: 2px;
@@ -1780,18 +1795,19 @@ async function replacePreset() {
   pointer-events: none;
 }
 
-.stack-area.is-peek-top .category-card:not(.is-active) .sheet-tab {
+/* The sheet in hand takes part in the row like any other — including on the top
+   rim, where the header's 16px padding keeps the name clear of the presets row.
+   Inset on the trailing rim because there it is written inside the sheet's own
+   margin, where the settings column's scrollbar runs. */
+.category-card.is-active .sheet-tab {
+  right: 12px;
+}
+
+.stack-area.is-peek-top .category-card .sheet-tab {
   top: 2px;
   bottom: auto;
   right: 22px;
   writing-mode: horizontal-tb;
-}
-
-/* The sheet in hand keeps the trailing position in both directions: its own header
-   (presets, new/save/remove) sits along the top strip. Inset because this name is
-   written inside the sheet's margin, where the settings column scrolls. */
-.category-card.is-active .sheet-tab {
-  right: 12px;
 }
 
 /* The strip under the pointer answers in the accent colour: this is the sheet a
@@ -1822,10 +1838,10 @@ async function replacePreset() {
    between two and four as the window changed, which produced half-empty rows
    and cards ending at different heights — the ragged look this replaces.
 
-   The count is stated rather than derived (`repeat(2, …)`) because the card now
-   takes its width from the window: an `auto-fit` track minimum would quietly add
-   a third column on a wide window and leave the fourth group stranded on a row of
-   its own. Compact windows drop to one column below. */
+   The count is stated rather than derived (`repeat(2, …)`) because the card takes
+   its width from the pane: an `auto-fit` track minimum would quietly add a third
+   column on a wide pane and leave the fourth group stranded on a row of its own.
+   Compact windows drop to one column below. */
 .settings-scroll {
   flex: 1;
   min-height: 0;
@@ -1834,7 +1850,17 @@ async function replacePreset() {
   padding: 20px 24px 28px;
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
+  /* Centred, not top-aligned: a destination with little to say (output's four
+     groups against a tall sheet) would otherwise hang off the top edge and leave
+     all of its air at the bottom, while the rail's pills — centred on the pane —
+     drift away from the form instead of lining up with it.
+
+     `safe` is the whole point of the pair: an overflowing destination must start
+     at its first row and scroll, never have its opening row parked above the
+     scrollport. Declared twice on purpose — engines without overflow alignment
+     drop the second declaration and keep the old top-aligned behaviour. */
   align-content: start;
+  align-content: safe center;
   width: 100%;
   /* Row gap larger than column gap: groups stacked vertically need more air
      between them than neighbours sitting side by side. */
