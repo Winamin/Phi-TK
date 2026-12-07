@@ -297,6 +297,50 @@ const categories = [
 const activeCategory = ref<(typeof categories)[number]['key']>('output');
 const activeIndex = computed(() => categories.findIndex((c) => c.key === activeCategory.value));
 
+/* One switch is two halves of the same motion: the sheet in hand defocuses on
+   f(x) = x² until it reaches `--switch-blur`, then the sheet taking over plays
+   that very animation backwards — same value, mirrored time — so its first frame
+   is exactly the frame the other ended on and the blur reads as one continuous
+   pull of focus rather than two separate effects. */
+const SWITCH_DURATION = 91;
+type CategoryKey = (typeof categories)[number]['key'];
+const rootStyle = { '--switch-duration': `${SWITCH_DURATION}ms` };
+const defocusKey = ref<CategoryKey | null>(null);
+const focusKey = ref<CategoryKey | null>(null);
+const switchTarget = ref<CategoryKey | null>(null);
+const handoffTimers: number[] = [];
+const railActive = computed(() => switchTarget.value ?? activeCategory.value);
+function cardClasses(key: string) {
+  return {
+    'is-active': activeCategory.value === key,
+    'is-defocus': defocusKey.value === key,
+    'is-focus': focusKey.value === key,
+  };
+}
+
+function selectCategory(key: CategoryKey) {
+  if (focusKey.value) return;
+  if (key === (switchTarget.value ?? activeCategory.value)) return;
+  switchTarget.value = key;
+  if (defocusKey.value) return;
+
+  defocusKey.value = activeCategory.value;
+  handoffTimers.push(
+    window.setTimeout(() => {
+      activeCategory.value = switchTarget.value!;
+      focusKey.value = switchTarget.value;
+      defocusKey.value = null;
+      handoffTimers.push(
+        window.setTimeout(() => {
+          focusKey.value = null;
+          switchTarget.value = null;
+          handoffTimers.length = 0;
+        }, SWITCH_DURATION),
+      );
+    }, SWITCH_DURATION),
+  );
+}
+
 
 function cardDepth(key: string) {
   const index = categories.findIndex((c) => c.key === key);
@@ -407,7 +451,7 @@ function onStackClick(e: MouseEvent) {
   if (!rim) return;
   if (rim.side !== hit.value?.side || rim.strip !== hit.value?.strip) hit.value = rim;
   const index = stripOwner(rim.strip);
-  if (index >= 0) activeCategory.value = categories[index].key;
+  if (index >= 0) selectCategory(categories[index].key);
 }
 
 /** The stack's box, and the pane's cursor — the band reaches past that box. */
@@ -439,7 +483,7 @@ function setRailItemRef(key: string) {
 }
 
 function updateIndicator() {
-  const el = railItemEls.get(activeCategory.value);
+  const el = railItemEls.get(railActive.value);
   if (!el || el.offsetWidth === 0) return;
   indicator.x = el.offsetLeft;
   indicator.y = el.offsetTop;
@@ -461,7 +505,7 @@ function settleIndicator() {
   });
 }
 
-watch(activeCategory, () => void nextTick(settleIndicator));
+watch(railActive, () => void nextTick(settleIndicator));
 
 onMounted(() => {
   /* The pane is measured rather than derived from the window: the rail's width
@@ -491,6 +535,8 @@ onUnmounted(() => {
   window.removeEventListener('resize', settleIndicator);
   for (const id of railTimers) window.clearTimeout(id);
   railTimers.length = 0;
+  for (const id of handoffTimers) window.clearTimeout(id);
+  handoffTimers.length = 0;
   railObserver?.disconnect();
   railObserver = undefined;
   paneObserver?.disconnect();
@@ -1018,7 +1064,7 @@ async function replacePreset() {
 </script>
 
 <template>
-  <form ref="form" class="config-root" @submit.prevent>
+  <form ref="form" class="config-root" :style="rootStyle" @submit.prevent>
     <!-- ==================================================================
          Category rail.
 
@@ -1043,11 +1089,11 @@ async function replacePreset() {
           type="button"
           class="rail-item"
           :class="{
-            'is-active': activeCategory === cat.key,
+            'is-active': railActive === cat.key,
             'is-peek-target': peek !== null && peekTarget === cat.key,
           }"
-          :aria-current="activeCategory === cat.key ? 'page' : undefined"
-          @click="activeCategory = cat.key">
+          :aria-current="railActive === cat.key ? 'page' : undefined"
+          @click="selectCategory(cat.key)">
           <span class="rail-item-icon">
             <component :is="cat.icon" class="icon-inactive" />
             <component :is="cat.activeIcon" class="icon-active" />
@@ -1067,7 +1113,7 @@ async function replacePreset() {
           <!-- ==================== OUTPUT ==================== -->
           <section
             class="category-card"
-            :class="{ 'is-active': activeCategory === 'output' }"
+            :class="cardClasses('output')"
             :style="cardDepth('output')"
             :aria-hidden="activeCategory !== 'output' ? 'true' : undefined"
             :inert="activeCategory !== 'output'">
@@ -1162,7 +1208,7 @@ async function replacePreset() {
           <!-- ==================== RECORDING ==================== -->
           <section
             class="category-card"
-            :class="{ 'is-active': activeCategory === 'recording' }"
+            :class="cardClasses('recording')"
             :style="cardDepth('recording')"
             :aria-hidden="activeCategory !== 'recording' ? 'true' : undefined"
             :inert="activeCategory !== 'recording'">
@@ -1221,7 +1267,7 @@ async function replacePreset() {
           <!-- ==================== GAME ==================== -->
           <section
             class="category-card"
-            :class="{ 'is-active': activeCategory === 'game' }"
+            :class="cardClasses('game')"
             :style="cardDepth('game')"
             :aria-hidden="activeCategory !== 'game' ? 'true' : undefined"
             :inert="activeCategory !== 'game'">
@@ -1281,7 +1327,7 @@ async function replacePreset() {
           <!-- ==================== GRAPHICS ==================== -->
           <section
             class="category-card"
-            :class="{ 'is-active': activeCategory === 'graphics' }"
+            :class="cardClasses('graphics')"
             :style="cardDepth('graphics')"
             :aria-hidden="activeCategory !== 'graphics' ? 'true' : undefined"
             :inert="activeCategory !== 'graphics'">
@@ -1380,7 +1426,7 @@ async function replacePreset() {
           <!-- ==================== PLAYER ==================== -->
           <section
             class="category-card"
-            :class="{ 'is-active': activeCategory === 'player' }"
+            :class="cardClasses('player')"
             :style="cardDepth('player')"
             :aria-hidden="activeCategory !== 'player' ? 'true' : undefined"
             :inert="activeCategory !== 'player'">
@@ -1438,7 +1484,7 @@ async function replacePreset() {
           <!-- ==================== DEBUG ==================== -->
           <section
             class="category-card"
-            :class="{ 'is-active': activeCategory === 'debug' }"
+            :class="cardClasses('debug')"
             :style="cardDepth('debug')"
             :aria-hidden="activeCategory !== 'debug' ? 'true' : undefined"
             :inert="activeCategory !== 'debug'">
@@ -1753,6 +1799,37 @@ async function replacePreset() {
   /* `cardDepth` places the sheet; the spring is for the sheets that actually move —
      the front one carries no transform at all. */
   @include mo.spatial((transform, box-shadow), $speed: slow);
+
+  /* How far a sheet defocuses during a hand-off. Blur is the one thing that can
+     hold the eye across a swap: the sheet leaving keeps its place and its ink, it
+     just loses resolution, so the sheet arriving does not have to fade in beside
+     it — it simply comes back into focus. */
+  --switch-blur: 6px;
+}
+
+/* f(x) = x², sampled: CSS cannot declare a curve by formula, and `linear()` is
+   the only easing that can bend this sharply without a cubic-bezier guess. The
+   slow start is the point — the sheet stays readable through the first third of
+   the hand-off, then lets go all at once. */
+@keyframes card-defocus {
+  from {
+    filter: blur(0);
+  }
+  to {
+    filter: blur(var(--switch-blur));
+  }
+}
+
+.category-card.is-defocus {
+  animation: card-defocus var(--switch-duration, 180ms)
+    linear(0, 0.0156 12.5%, 0.0625 25%, 0.1406 37.5%, 0.25 50%, 0.3906 62.5%, 0.5625 75%, 0.7656 87.5%, 1)
+    forwards;
+}
+
+.category-card.is-focus {
+  animation: card-defocus var(--switch-duration, 180ms)
+    linear(0, 0.0156 12.5%, 0.0625 25%, 0.1406 37.5%, 0.25 50%, 0.3906 62.5%, 0.5625 75%, 0.7656 87.5%, 1)
+    reverse forwards;
 }
 
 .category-card.is-active {
