@@ -580,6 +580,11 @@ mdui-navigation-bar-item:focus-visible {
   opacity: 1;
 }
 
+.md-route-target {
+  overflow-x: clip;
+  scrollbar-gutter: stable;
+}
+
 /* MD3 shared-axis X entrance for top-level destinations.
    The rail sits on the leading edge, so destinations are siblings along the
    horizontal axis and sliding them in from the trailing side states that
