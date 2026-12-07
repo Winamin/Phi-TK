@@ -159,7 +159,7 @@ zh-CN:
   audio-bit-depth: 位深度
   ending-length: 结算时长
   disable-loading: 渲染时跳过加载
-  disable-loading-tips: 可能有问题
+  disable-loading-tips: 跳过加载界面
   chart_debug: 调试模式
   chart_ratio: 谱面缩放
   buffer_size: 缓冲区
