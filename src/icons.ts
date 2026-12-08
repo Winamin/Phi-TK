@@ -14,6 +14,7 @@
 import '@mdui/icons/play-arrow.js';
 import '@mdui/icons/play-circle.js';
 import '@mdui/icons/play-circle--outlined.js';
+import '@mdui/icons/slideshow.js';
 import '@mdui/icons/stop.js';
 import '@mdui/icons/pause.js';
 import '@mdui/icons/arrow-back.js';
@@ -30,6 +31,13 @@ import '@mdui/icons/open-in-new.js';
 import '@mdui/icons/content-copy.js';
 import '@mdui/icons/download.js';
 import '@mdui/icons/visibility.js';
+import '@mdui/icons/chevron-right.js';
+import '@mdui/icons/chevron-left.js';
+import '@mdui/icons/grid-view.js';
+import '@mdui/icons/grid-view--outlined.js';
+import '@mdui/icons/more-vert.js';
+import '@mdui/icons/history--outlined.js';
+import '@mdui/icons/delete-sweep--outlined.js';
 
 // Navigation rail
 import '@mdui/icons/menu-book.js';
@@ -73,6 +81,7 @@ import '@mdui/icons/videocam--outlined.js';
 import '@mdui/icons/music-note.js';
 import '@mdui/icons/music-note--outlined.js';
 import '@mdui/icons/volume-up.js';
+import '@mdui/icons/palette.js';
 import '@mdui/icons/palette--outlined.js';
 import '@mdui/icons/label--outlined.js';
 
@@ -101,6 +110,7 @@ import '@mdui/icons/video-settings--outlined.js';
 import '@mdui/icons/construction--outlined.js';
 import '@mdui/icons/schedule--outlined.js';
 import '@mdui/icons/auto-awesome--outlined.js';
+import '@mdui/icons/language--outlined.js';
 
 // People / status
 import '@mdui/icons/person.js';
@@ -110,6 +120,7 @@ import '@mdui/icons/sports-esports--outlined.js';
 import '@mdui/icons/warning.js';
 import '@mdui/icons/error.js';
 import '@mdui/icons/error--outlined.js';
+import '@mdui/icons/bug-report.js';
 import '@mdui/icons/bug-report--outlined.js';
 import '@mdui/icons/workspace-premium.js';
 import '@mdui/icons/link.js';
@@ -119,6 +130,3 @@ import '@mdui/icons/dark-mode.js';
 import '@mdui/icons/brightness-auto.js';
 
 import './components/md/IconGithub';
-
-import '@mdui/icons/menu.js';
-import '@mdui/icons/more-vert.js';

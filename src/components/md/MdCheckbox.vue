@@ -1,15 +1,35 @@
 <script setup lang="ts">
+import { nextTick, onMounted, ref, watch } from 'vue';
+import { labelShadowControl } from '../../a11y';
+
 /**
  * `v-model`-capable wrapper around `<mdui-checkbox>`. Like the switch, its state lives in
  * `checked` rather than `value`.
  */
-defineProps<{
+const props = defineProps<{
   modelValue?: boolean;
+  label?: string;
 }>();
 
 const emit = defineEmits<{
   'update:modelValue': [value: boolean];
 }>();
+
+const el = ref<HTMLElement>();
+
+function syncLabel() {
+  labelShadowControl(el.value, 'input', props.label ?? '');
+}
+
+onMounted(syncLabel);
+
+watch(
+  () => props.label,
+  async () => {
+    await nextTick();
+    syncLabel();
+  },
+);
 
 function onChange(e: Event) {
   emit('update:modelValue', (e.target as HTMLInputElement).checked);
@@ -17,26 +37,7 @@ function onChange(e: Event) {
 </script>
 
 <template>
-  <mdui-checkbox class="md-checkbox" :checked="modelValue" @change="onChange">
+  <mdui-checkbox ref="el" :checked="modelValue" @change="onChange">
     <slot></slot>
   </mdui-checkbox>
 </template>
-
-<style scoped>
-.md-checkbox {
-  min-width: var(--app-touch-target, 48px);
-  min-height: var(--app-touch-target, 48px);
-}
-
-.md-checkbox::part(control) {
-  width: var(--app-touch-target, 48px);
-  height: var(--app-touch-target, 48px);
-}
-
-.md-checkbox::part(label) {
-  white-space: normal;
-  overflow-wrap: anywhere;
-  font-size: var(--mdui-typescale-body-large-size);
-  line-height: var(--mdui-typescale-body-large-line-height);
-}
-</style>

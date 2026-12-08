@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed, nextTick, ref, watch } from 'vue';
+import { computed, nextTick, onMounted, ref, useAttrs, watch } from 'vue';
+import { labelShadowControl } from '../../a11y';
 
 /**
  * `v-model`-capable wrapper around `<mdui-select>`.
@@ -30,6 +31,24 @@ const emit = defineEmits<{
 }>();
 
 const el = ref<HTMLElement & { value?: string }>();
+const attrs = useAttrs();
+
+function syncLabel() {
+  const source = [attrs.label, attrs.placeholder].find(
+    (v): v is string => typeof v === 'string' && v.length > 0,
+  );
+  labelShadowControl(el.value, 'mdui-text-field input', source ?? '');
+}
+
+onMounted(syncLabel);
+
+watch(
+  () => [attrs.label, attrs.placeholder],
+  async () => {
+    await nextTick();
+    syncLabel();
+  },
+);
 
 /** Flattens both accepted `items` shapes into `{ key, label, value }`. */
 const options = computed(() =>
@@ -62,28 +81,8 @@ watch(
 </script>
 
 <template>
-  <mdui-select ref="el" class="md-select" :value="selectedKey" @change="onChange">
+  <mdui-select ref="el" :value="selectedKey" @change="onChange">
+    <mdui-icon-arrow-drop-down slot="end-icon" aria-hidden="true"></mdui-icon-arrow-drop-down>
     <mdui-menu-item v-for="opt in options" :key="opt.key" :value="opt.key">{{ opt.label }}</mdui-menu-item>
   </mdui-select>
 </template>
-
-<style scoped>
-.md-select {
-  display: block;
-  width: 100%;
-  min-width: 0;
-}
-
-.md-select::part(text-field__container) {
-  min-height: 56px;
-}
-
-.md-select::part(text-field),
-.md-select::part(text-field__input) {
-  min-width: 0;
-}
-
-mdui-menu-item {
-  min-height: var(--app-touch-target, 48px);
-}
-</style>

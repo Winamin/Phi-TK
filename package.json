@@ -6,10 +6,13 @@
   "scripts": {
     "dev": "vite",
     "android:build": "tauri android build --apk --target aarch64 --features custom-protocol",
-    "build": "pnpm run type-check && pnpm run build-only",
+    "build": "run-p type-check build-only",
     "preview": "vite preview",
     "build-only": "vite build",
-    "type-check": "vue-tsc --noEmit -p tsconfig.app.json --composite false"
+    "type-check": "vue-tsc --noEmit -p tsconfig.app.json --composite false",
+    "lint": "eslint . --ext .vue,.js,.jsx,.cjs,.mjs,.ts,.tsx,.cts,.mts --fix --ignore-path .gitignore",
+    "prettier": "prettier --write .",
+    "gen-springs": "node scripts/gen-springs.mjs"
   },
   "dependencies": {
     "@mdi/font": "^7.4.47",
@@ -35,11 +38,17 @@
   },
   "devDependencies": {
     "@intlify/unplugin-vue-i18n": "^0.12.3",
+    "@rushstack/eslint-patch": "^1.16.1",
     "@tsconfig/node18": "^18.2.7",
     "@types/node": "^18.19.130",
     "@vitejs/plugin-vue": "^4.6.2",
+    "@vue/eslint-config-typescript": "^11.0.3",
     "@vue/tsconfig": "^0.4.0",
-    "sass": "^1.107.0",
+    "eslint": "^8.57.1",
+    "eslint-plugin-vue": "^9.33.0",
+    "npm-run-all": "^4.1.5",
+    "prettier": "^3.9.10",
+    "sass": "^1.107.1",
     "typescript": "~5.6.3",
     "vite": "^4.5.14",
     "vue-tsc": "^2.2.12"

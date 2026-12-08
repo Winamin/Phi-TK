@@ -1,17 +1,60 @@
 <i18n>
 en:
   resolution: Resolution
-  video-codec: Video Codec
+  resolution-custom: Custom
+  resolution-custom-label: Custom Resolution
+  resolution-custom-hint: 'Width x height, e.g. 3440x1440'
+  resolution-invalid: 'Enter a valid resolution with positive integer dimensions, e.g. 3440x1440'
+  resolution-desc: Presets cover common sizes; pick Custom to type your own
+  fps-desc: Higher frame rates look smoother and make larger files
+  encoder-select-desc: Auto prefers a hardware encoder
+  ffmpeg-preset-desc: Slower presets squeeze more quality out of the same size
+  video-format-desc: MP4 plays anywhere; MOV suits multichannel audio
+  bitrate-control-desc: CRF holds quality, CBR holds the bitrate
+  bitrate-desc: Lower values look better and weigh more
+  audio-format-desc: FLAC is lossless, WAV uncompressed, the rest are lossy
+  audio-bit-depth-desc: Only applies to WAV
+  target_audio-desc: Match the source rate to skip resampling
+  chart_ratio-desc: Scales the chart to fit the frame
+  note-speed-factor-desc: Higher speed spreads notes further apart
+  respack-desc: Read from the game folder; refresh to rescan
+  note-scale-desc: Size of the note textures on screen
+  render-list-desc: Elements drawn into the video
+  player-avatar-desc: Shown on the result screen
+  challenge-rank-desc: 1 to 4, as in the game
+  ffmpeg-thread-desc: Runs encoding on more threads, at a cost to CPU
+  double-hint-desc: Highlights notes that are hit together
+  disable-particle-desc: Skips particle effects
+  disable-effect-desc: Skips judgement effects
+  background-desc: Draws the background only
+  bar-desc: Draws the judgement bar
+  score-anim-desc: Animates score changes
+  chart_debug-desc: Shows debug information on the frame
+  flid_x-desc: Mirrors the chart horizontally
+  hand-split-desc: Splits notes by hand
+  ffmpeg-preset: Preset
+  video-codec: Encoder
+  encoder-select: Hardware Encoder
+  encoder-auto: Auto
+  encoder-nvenc: NVIDIA NVENC
+  encoder-qsv: Intel QSV
+  encoder-amf: AMD AMF
+  encoder-vulkan: Vulkan
+  encoder-dx12: DirectX 12
+  encoder-dx12-hint: 此 ffmpeg 构建只带 hevc_d3d12va；若所选编码格式没有对应的 DX12 编码器，会自动回退到 HEVC
+  encoder-cpu: CPU Software
   fps: FPS
+  hw-accel: Hardware Acceleration
+  hw-accel-tips: Improve speed, slightly reduce quality
   fxaa: FXAA
   fxaa-tips: Causes blur, not recommended
   sample-count: Sample Count
   sample-count-off: Off (1x)
-  sample-count-device: 'GPU: {device}, up to {max}x MSAA'
-  sample-count-unknown: 'GPU capability unavailable; using 1/2/4/8'
-  bitrate: Target Bitrate
-  bitrate-hint: 'CBR, in bps. 8M = 8000k = 8000000 bps (8 Mbps).'
-  bitrate-invalid: 'Enter a bitrate between 200000 and 2147483647 bps.'
+  bitrate-control: Bitrate Control
+  bitrate: Bitrate (kbps)
+  ffmpeg-thread: Thread Optimization
+  video-format: Video Format
+  video-format-flac-error: Not available with FLAC audio
   player-avatar: Avatar
   player-name: Name
   player-rks: RKS
@@ -30,12 +73,15 @@ en:
   disable-effect: No Effects
   volume-music: Music Volume
   volume-sfx: SFX Volume
+  audio-format: Audio Format
+  audio-bit-depth: Bit Depth
   ending-length: Ending Duration
   disable-loading: Skip Loading
   disable-loading-tips: May have issues
   chart_debug: Debug Mode
   chart_ratio: Chart Scale
   buffer_size: Buffer Size
+  target_audio: Sample Rate
   combo: COMBO Text
   watermark: Watermark
   flid_x: Mirror
@@ -44,6 +90,8 @@ en:
   note-speed-factor: Note Speed
   bar: Judge Bar
   render-list: Judge Line,Score,Combo,Level,Name,Progress,Percent,Time,Pause
+  stack-prev: Previous page
+  stack-next: Next page
   presets: Presets
   preset-create-title: Preset name
   preset-created: Preset created
@@ -61,6 +109,7 @@ en:
 
   settings: Settings
   cat:
+    preset: Presets
     output: Output
     recording: Recording
     game: Game
@@ -70,9 +119,11 @@ en:
 
   group:
     resolution-fps: Resolution & Frame Rate
+    encoder: 'Encoder & Format'
     bitrate: Bitrate
-    performance: Performance
+    performance: 'Performance & quality'
     volume: Volume
+    audio-format: Audio Format
     chart-scale: Chart Scale & Note Speed
     text-ending: Text & Ending
     respack: Resource Pack
@@ -85,17 +136,58 @@ en:
 
 zh-CN:
   resolution: 分辨率
-  video-codec: 视频编码格式
+  resolution-custom: 自定义
+  resolution-custom-label: 自定义分辨率
+  resolution-desc: 预设覆盖常见尺寸，选「自定义」可手动输入
+  fps-desc: 帧率越高越流畅，文件也越大
+  encoder-select-desc: 自动会优先使用硬件编码
+  ffmpeg-preset-desc: 越慢的预设，同体积下画质越好
+  video-format-desc: MP4 兼容性最好，MOV 更适合多声道
+  bitrate-control-desc: CRF 恒定质量，CBR 恒定码率
+  bitrate-desc: 数值越低画质越好，文件也越大
+  audio-format-desc: FLAC 无损、WAV 未压缩，其余为有损
+  audio-bit-depth-desc: 仅在 WAV 格式下生效
+  target_audio-desc: 与源音频采样率一致可避免重采样
+  chart_ratio-desc: 缩放谱面以适配画面
+  note-speed-factor-desc: 流速越高，音符在画面上越分散
+  respack-desc: 从游戏目录读取，刷新可重新扫描
+  note-scale-desc: 音符贴图在画面中的大小
+  render-list-desc: 勾选后该元素会画进视频
+  player-avatar-desc: 会显示在结算画面中
+  challenge-rank-desc: 与游戏内一致，1 到 4
+  ffmpeg-thread-desc: 多线程并行编码，会占用更多 CPU
+  double-hint-desc: 双押时高亮对应的音符
+  disable-particle-desc: 不渲染粒子特效
+  disable-effect-desc: 不渲染判定特效
+  background-desc: 只把背景画进视频
+  bar-desc: 把判定条画进视频
+  score-anim-desc: 显示分数变化的动画
+  chart_debug-desc: 在画面上显示调试信息
+  flid_x-desc: 左右翻转谱面
+  hand-split-desc: 按手序拆分音符
+  ffmpeg-preset: 编码预设
+  video-codec: 编码器
+  encoder-select: 硬件编码器
+  encoder-auto: 自动选择
+  encoder-nvenc: NVIDIA NVENC
+  encoder-qsv: Intel QSV
+  encoder-amf: AMD AMF
+  encoder-vulkan: Vulkan
+  encoder-dx12: DirectX 12
+  encoder-dx12-hint: This ffmpeg build only ships hevc_d3d12va; if the selected codec has no DX12 encoder, it falls back to HEVC
+  encoder-cpu: CPU 软编码
   fps: 帧率
+  hw-accel: 硬件加速
+  hw-accel-tips: 提升速度，略微降低质量
   fxaa: FXAA 抗锯齿
   fxaa-tips: 会导致画面模糊
   sample-count: 采样数
   sample-count-off: 关闭
-  sample-count-device: 显卡：{device}，最高支持 {max}x MSAA
-  sample-count-unknown: 未能检测到显卡信息，使用 1/2/4/8
-  bitrate: 目标码率
-  bitrate-hint: 'CBR，单位 bps。8M = 8000k = 8000000 bps（8 Mbps）。'
-  bitrate-invalid: '请输入 200000 至 2147483647 bps 范围内的码率。'
+  bitrate-control: 码率控制
+  bitrate: 码率（kbps）
+  ffmpeg-thread: 线程优化
+  video-format: 视频格式
+  video-format-flac-error: FLAC 音频下不可用
   player-avatar: 头像
   player-name: 名称
   player-rks: RKS
@@ -114,12 +206,15 @@ zh-CN:
   disable-effect: 禁用特效
   volume-music: 音乐音量
   volume-sfx: 音效音量
+  audio-format: 音频格式
+  audio-bit-depth: 位深度
   ending-length: 结算时长
   disable-loading: 渲染时跳过加载
-  disable-loading-tips: 可能有问题
+  disable-loading-tips: 跳过加载界面
   chart_debug: 调试模式
   chart_ratio: 谱面缩放
   buffer_size: 缓冲区
+  target_audio: 采样率
   combo: COMBO 文本
   watermark: 水印
   flid_x: 镜像
@@ -128,6 +223,8 @@ zh-CN:
   note-speed-factor: 流速
   bar: 判定条显示
   render-list: 判定线,分数,连击,等级,名字,进度,百分比,时间,暂停
+  stack-prev: 上一页
+  stack-next: 下一页
   presets: 预设
   preset-create-title: 预设名称
   preset-created: 预设已创建
@@ -145,6 +242,7 @@ zh-CN:
 
   settings: 设置
   cat:
+    preset: 预设
     output: 输出
     recording: 录制
     game: 游戏
@@ -154,9 +252,11 @@ zh-CN:
 
   group:
     resolution-fps: 分辨率与帧率
+    encoder: 编码器与格式
     bitrate: 码率
-    performance: 性能
+    performance: 性能与画质
     volume: 音量
+    audio-format: 音频格式
     chart-scale: 谱面缩放与流速
     text-ending: 文本与结算
     respack: 资源包
@@ -169,34 +269,78 @@ zh-CN:
 </i18n>
 
 <script setup lang="ts">
-import { computed, ref } from 'vue';
+import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 const { t } = useI18n();
 
 import { convertFileSrc, invoke } from '@tauri-apps/api/core';
 import { open } from '@tauri-apps/plugin-dialog';
 import { toast, anyFilter, toastError, validateFields } from '@/common';
+import { getMsaaSupport } from '@/msaa';
 import type { RenderConfig } from '@/model';
-import { normalizeRenderConfig, parseBitrateBps } from '@/render-config';
+import CardCrumb from './CardCrumb.vue';
+import CardSearch from './CardSearch.vue';
 import TipSwitch from './TipSwitch.vue';
-import MdCombobox from './md/MdCombobox.vue';
 import MdSelect from './md/MdSelect.vue';
 import MdSlider from './md/MdSlider.vue';
 import MdTextField from './md/MdTextField.vue';
-import MdCheckbox from './md/MdCheckbox.vue';
-defineProps<{ initAspectRatio?: number; floatingActions?: boolean }>();
-const RESOLUTIONS = ['1280x720', '1920x1080', '2560x1440', '3840x2160', '2844x1600', '2388x1668', '1600x1080', '7680x4320'];
 
+// eslint-disable-next-line @typescript-eslint/no-unused-vars
+defineProps<{ initAspectRatio?: number }>();
+const RESOLUTIONS = [
+  { value: '1280x720', title: '1280x720 (720p)' },
+  { value: '1600x1080', title: '1600x1080 (1K)' },
+  { value: '1920x1080', title: '1920x1080 (1K)' },
+  { value: '2560x1440', title: '2560x1440 (2K)' },
+  { value: '2844x1600', title: '2844x1600 (2.8K)' },
+  { value: '2388x1668', title: '2388x1668 (2.4K)' },
+  { value: '3840x2160', title: '3840x2160 (4K)' },
+  { value: '7680x4320', title: '7680x4320 (8K)' },
+];
+
+const FFMPEG_PRESETS = [
+  { value: 'veryfast', title: 'VeryFast' },
+  { value: 'faster', title: 'Faster' },
+  { value: 'fast', title: 'Fast' },
+  { value: 'medium', title: 'Medium' },
+  { value: 'slow', title: 'Slow' },
+  { value: 'slower', title: 'Slower' },
+  { value: 'veryslow', title: 'VerySlow' },
+];
+
+const VIDEO_FORMAT = [
+  { value: 'mp4', title: 'MP4' },
+  { value: 'mov', title: 'MOV' },
+];
 const VIDEO_CODECS = [
   { value: 'h264', title: 'H.264' },
   { value: 'hevc', title: 'HEVC' },
+  { value: 'av1', title: 'AV1' },
 ];
-
+const ENCODERS = computed(() => [
+  { value: 'auto', title: t('encoder-auto') },
+  { value: 'nvenc', title: t('encoder-nvenc') },
+  { value: 'qsv', title: t('encoder-qsv') },
+  { value: 'amf', title: t('encoder-amf') },
+  { value: 'vulkan', title: t('encoder-vulkan') },
+  { value: 'dx12', title: t('encoder-dx12') },
+  { value: 'cpu', title: t('encoder-cpu') },
+]);
+const AUDIO_FORMATS = [
+  { value: 'flac', title: 'FLAC' },
+  { value: 'mp3', title: 'MP3' },
+  { value: 'aac', title: 'AAC' },
+  { value: 'opus', title: 'Opus' },
+  { value: 'wav', title: 'WAV' },
+];
+const AUDIO_BITS = [16, 24, 32];
+const SAMPLE_RATES = [44100, 48000, 96000, 192000, 384000];
 const STD_CHALLENGE_COLORS = ['white', 'green', 'blue', 'red', 'golden', 'rainbow'];
 
 const form = ref<HTMLFormElement>();
 
 const categories = [
+  { key: 'preset', icon: 'mdui-icon-save--outlined', activeIcon: 'mdui-icon-save' },
   { key: 'output', icon: 'mdui-icon-videocam--outlined', activeIcon: 'mdui-icon-videocam' },
   { key: 'recording', icon: 'mdui-icon-music-note--outlined', activeIcon: 'mdui-icon-music-note' },
   { key: 'game', icon: 'mdui-icon-sports-esports--outlined', activeIcon: 'mdui-icon-sports-esports' },
@@ -206,20 +350,298 @@ const categories = [
 ] as const;
 
 const activeCategory = ref<(typeof categories)[number]['key']>('output');
+const activeIndex = computed(() => categories.findIndex((c) => c.key === activeCategory.value));
 
-function onCategoryChange(event: Event) {
-  const value = (event.target as HTMLElement & { value?: string }).value;
-  const category = categories.find((item) => item.key === value);
-  if (category) activeCategory.value = category.key;
+const search = ref('');
+
+function applySearch() {
+  const needle = search.value.trim().toLowerCase();
+  const card = form.value?.querySelector<HTMLElement>('.category-card.is-active');
+  if (!card) return;
+  card.querySelectorAll<HTMLElement>('.settings-section').forEach((section) => {
+    const title = section.querySelector('.section-title')?.textContent?.toLowerCase() ?? '';
+    const whole = title.includes(needle);
+    let hits = 0;
+    section.querySelectorAll<HTMLElement>('.setting-line, .switch-grid > *, .chip-row').forEach((row) => {
+      const match = whole || (row.textContent ?? '').toLowerCase().includes(needle);
+      row.classList.toggle('is-hidden', !match);
+      if (match) hits += 1;
+    });
+    section.classList.toggle('is-hidden', hits === 0);
+  });
 }
 
+watch([search, activeCategory], applySearch);
+
+/* One switch is two halves of the same motion: the sheet in hand defocuses on
+   f(x) = x² until it reaches `--switch-blur`, then the sheet taking over plays
+   that very animation backwards — same value, mirrored time — so its first frame
+   is exactly the frame the other ended on and the blur reads as one continuous
+   pull of focus rather than two separate effects. */
+const SWITCH_DURATION = 91;
+type CategoryKey = (typeof categories)[number]['key'];
+const rootStyle = { '--switch-duration': `${SWITCH_DURATION}ms` };
+const defocusKey = ref<CategoryKey | null>(null);
+const focusKey = ref<CategoryKey | null>(null);
+const switchTarget = ref<CategoryKey | null>(null);
+const handoffTimers: number[] = [];
+const railActive = computed(() => switchTarget.value ?? activeCategory.value);
+function cardClasses(key: string) {
+  return {
+    'is-active': activeCategory.value === key,
+    'is-defocus': defocusKey.value === key,
+    'is-focus': focusKey.value === key,
+  };
+}
+
+function selectCategory(key: CategoryKey) {
+  if (focusKey.value) return;
+  if (key === (switchTarget.value ?? activeCategory.value)) return;
+  switchTarget.value = key;
+  if (defocusKey.value) return;
+
+  defocusKey.value = activeCategory.value;
+  handoffTimers.push(
+    window.setTimeout(() => {
+      activeCategory.value = switchTarget.value!;
+      focusKey.value = switchTarget.value;
+      defocusKey.value = null;
+      handoffTimers.push(
+        window.setTimeout(() => {
+          focusKey.value = null;
+          switchTarget.value = null;
+          handoffTimers.length = 0;
+        }, SWITCH_DURATION),
+      );
+    }, SWITCH_DURATION),
+  );
+}
+
+
+function cardDepth(key: string) {
+  const index = categories.findIndex((c) => c.key === key);
+  const active = activeIndex.value;
+  const distance = index < 0 || active < 0 ? 0 : Math.abs(index - active);
+  const depth = Math.min(FAN_LAYERS, distance);
+  const owns = stripOwner(depth) === index;
+  if (depth === 0) return { zIndex: (40 - distance) * 10 };
+  const spacing = fanSpacing.value;
+  return {
+    zIndex: (40 - distance) * 10 + (owns ? 1 : 0),
+    transform: `translate(${depth * spacing.x}px, ${depth * -spacing.y}px)`,
+    // A peek answers fast; a flip started from the rim is already in motion.
+    transitionDuration: peek.value ? PEEK_DURATION : undefined,
+    // Names arrive from the front backwards, in the order the sheets are stacked.
+    '--tab-delay': `${(depth - 1) * TAB_STAGGER}ms`,
+  };
+}
+
+const CARD_MIN_WIDTH = 420;
+/* A form is read, not scanned: past this the sheet only stretches its own fields
+   and the two groups per row drift apart. */
+const CARD_MAX_WIDTH = 1180;
+
+/**
+ * The pane, tracked because the sheet *is* the page — it spends everything the
+ * pane can give, rather than a share of the window. A window share was measured
+ * against the rail as well, so a narrow window (800px, where the rail is a third
+ * of the width) left the card floating in a pane twice its size.
+ */
+const paneEl = ref<HTMLElement>();
+const paneWidth = ref(0);
+
+type PeekSide = 'top' | 'right';
+
+const FAN_STEP = 8;                              // offset per sheet, at rest
+const FAN_LAYERS = 3;                            // sheets that fan out
+const FAN_GUTTER = FAN_STEP * FAN_LAYERS + 2;    // the rim, plus its hairline
+const PEEK_SPREAD = 14;                          // offset per sheet, peeked
+const RIM_REACH = PEEK_SPREAD * FAN_LAYERS;      // how wide the open band is
+const PEEK_DURATION = '180ms';                   // answers inside the slow spring
+const TAB_STAGGER = 45;                          // ms between one sheet's name and the next
+
+/** The fan's rim takes its own slice of the pane; the front sheet fills the rest. */
+const cardWidth = computed(() => Math.max(CARD_MIN_WIDTH, Math.min(paneWidth.value - FAN_GUTTER, CARD_MAX_WIDTH)));
+
+const stackEl = ref<HTMLElement>();
+
+type RimHit = { side: PeekSide; strip: number };
+const hit = ref<RimHit | null>(null);
+const peek = computed(() => hit.value?.side ?? null);
+const peekStrip = computed(() => hit.value?.strip ?? 1);
+
+const fanSpacing = computed(() => ({
+  x: peek.value === 'right' ? PEEK_SPREAD : FAN_STEP,
+  y: peek.value === 'top' ? PEEK_SPREAD : FAN_STEP,
+}));
+
+/** Strip `d` owns `[(d - 1) * PEEK_SPREAD, d * PEEK_SPREAD)` out past the front sheet. */
+const stripAt = (out: number) => Math.min(FAN_LAYERS, 1 + Math.floor(out / PEEK_SPREAD));
+
+function rimAt(e: PointerEvent | MouseEvent): RimHit | null {
+  const stack = stackEl.value;
+  if (!stack || (e.target as HTMLElement | null)?.closest('.category-card')) return null;
+
+  const box = stack.getBoundingClientRect();
+  const right = e.clientX - (box.right - FAN_GUTTER);
+  if (right >= 0 && right <= RIM_REACH) return { side: 'right', strip: stripAt(right) };
+  const top = box.top + FAN_GUTTER - e.clientY;
+  if (top >= 0 && top <= RIM_REACH) return { side: 'top', strip: stripAt(top) };
+  return null;
+}
+
+function stripOwner(d: number) {
+  const active = activeIndex.value;
+  if (active < 0) return -1;
+  const forward = (active + d) % categories.length;
+  return forward > active ? forward : (active - d + categories.length) % categories.length;
+}
+
+const peekTarget = computed(() => {
+  const index = hit.value ? stripOwner(peekStrip.value) : -1;
+  return index < 0 ? null : categories[index].key;
+});
+
+function sheetTab(key: string) {
+  const index = categories.findIndex((c) => c.key === key);
+  const active = activeIndex.value;
+  if (!hit.value || index < 0 || active < 0) return {};
+  if (index === active) return { 'is-shown': true };
+  const d = Math.min(FAN_LAYERS, Math.abs(index - active));
+  if (stripOwner(d) !== index) return {};
+  return { 'is-shown': true, 'is-peek-target': d === peekStrip.value };
+}
+
+function onPanePointerMove(e: PointerEvent) {
+  const next = rimAt(e);
+  const cur = hit.value;
+  if (next?.side !== cur?.side || next?.strip !== cur?.strip) hit.value = next;
+}
+
+function onPanePointerLeave() {
+  hit.value = null;
+}
+
+function onStackClick(e: MouseEvent) {
+  const rim = rimAt(e);
+  if (!rim) return;
+  if (rim.side !== hit.value?.side || rim.strip !== hit.value?.strip) hit.value = rim;
+  const index = stripOwner(rim.strip);
+  if (index >= 0) selectCategory(categories[index].key);
+}
+
+/** The stack's box, and the pane's cursor — the band reaches past that box. */
+const stackStyle = computed(() => ({
+  width: `${cardWidth.value + FAN_GUTTER}px`,
+  '--fan-gutter': `${FAN_GUTTER}px`,
+}));
+const paneStyle = computed(() => ({ cursor: hit.value ? 'pointer' : undefined }));
+
+const railEl = ref<HTMLElement>();
+const railItemEls = new Map<string, HTMLElement>();
+const indicator = reactive({ x: 0, y: 0, width: 0, height: 0 });
+/** Gates the movement transition, so the first measurement snaps into place. */
+const indicatorReady = ref(false);
+
+let railObserver: ResizeObserver | undefined;
+let paneObserver: ResizeObserver | undefined;
+const railTimers: number[] = [];
+
+function setRailItemRef(key: string) {
+  return (el: unknown) => {
+    if (el instanceof HTMLElement) {
+      railItemEls.set(key, el);
+      railObserver?.observe(el);
+    } else {
+      railItemEls.delete(key);
+    }
+  };
+}
+
+function updateIndicator() {
+  const el = railItemEls.get(railActive.value);
+  if (!el || el.offsetWidth === 0) return;
+  indicator.x = el.offsetLeft;
+  indicator.y = el.offsetTop;
+  indicator.width = el.offsetWidth;
+  indicator.height = el.offsetHeight;
+}
+
+const indicatorStyle = computed(() => ({
+  transform: `translate(${indicator.x}px, ${indicator.y}px)`,
+  width: `${indicator.width}px`,
+  height: `${indicator.height}px`,
+}));
+
+function settleIndicator() {
+  updateIndicator();
+  requestAnimationFrame(() => {
+    updateIndicator();
+    requestAnimationFrame(updateIndicator);
+  });
+}
+
+watch(railActive, () => void nextTick(settleIndicator));
+
+onMounted(() => {
+  /* The pane is measured rather than derived from the window: the rail's width
+     follows the locale's labels, so only the pane knows what the sheet may spend.
+     `contentRect` is read before paint, so the card never shows at its fallback
+     width first. */
+  paneObserver = new ResizeObserver(([entry]) => {
+    if (entry) paneWidth.value = entry.contentRect.width;
+  });
+  if (paneEl.value) paneObserver.observe(paneEl.value);
+
+  railObserver = new ResizeObserver(() => updateIndicator());
+  if (railEl.value) railObserver.observe(railEl.value);
+  for (const el of railItemEls.values()) railObserver.observe(el);
+
+  settleIndicator();
+  void document.fonts?.ready.then(updateIndicator);
+  requestAnimationFrame(() => {
+    indicatorReady.value = true;
+  });
+
+  window.addEventListener('resize', settleIndicator);
+  railTimers.push(window.setTimeout(settleIndicator, 100), window.setTimeout(settleIndicator, 400));
+});
+
+onUnmounted(() => {
+  window.removeEventListener('resize', settleIndicator);
+  for (const id of railTimers) window.clearTimeout(id);
+  railTimers.length = 0;
+  for (const id of handoffTimers) window.clearTimeout(id);
+  handoffTimers.length = 0;
+  railObserver?.disconnect();
+  railObserver = undefined;
+  paneObserver?.disconnect();
+  paneObserver = undefined;
+});
+
 const resolution = ref('1920x1080');
+const customResolution = ref(false);
+const resolutionItems = computed(() => [...RESOLUTIONS, { value: 'custom', title: t('resolution-custom') }]);
+const resolutionSelection = computed({
+  get: () => (customResolution.value ? 'custom' : resolution.value),
+  set: (value: unknown) => {
+    customResolution.value = value === 'custom';
+    if (!customResolution.value) resolution.value = String(value);
+  },
+});
+const resolutionDimensions = computed(() => {
+  const match = resolution.value.trim().match(/^([1-9]\d*)\s*[xX×]\s*([1-9]\d*)$/);
+  if (!match) return null;
+  const width = Number(match[1]);
+  const height = Number(match[2]);
+  // RenderConfig stores each dimension as a Rust u32.
+  if (width > 0xffffffff || height > 0xffffffff) return null;
+  return [width, height] as const;
+});
 const fps = ref('60');
 const sampleCount = ref(1);
 const FALLBACK_MSAA_COUNTS = [1, 2, 4, 8];
 const msaaCounts = ref(FALLBACK_MSAA_COUNTS);
-const msaaDevice = ref('');
-const msaaLoaded = ref(false);
 
 const msaaItems = computed(() =>
   msaaCounts.value.map((samples) => ({
@@ -227,32 +649,35 @@ const msaaItems = computed(() =>
     value: samples,
   })),
 );
-const maxMsaa = computed(() => msaaCounts.value[msaaCounts.value.length - 1] ?? 1);
 
 function clampSampleCount(samples: number) {
   const usable = msaaCounts.value.filter((n) => n <= samples);
   return usable.length ? usable[usable.length - 1] : 1;
 }
 
+/* The adapter name this probe also returns is printed on the settings page, so this
+   view only takes the ladder and leaves the card behind: `getMsaaSupport` caches the
+   one probe both views share. */
 async function updateMsaaSupport() {
-  try {
-    const support = (await invoke('get_msaa_sample_counts')) as { device: string; counts: number[] };
-    if (support.counts.length) {
-      msaaCounts.value = support.counts;
-      msaaDevice.value = support.device;
-      sampleCount.value = clampSampleCount(sampleCount.value);
-    }
-  } catch {
-    return;
-  } finally {
-    msaaLoaded.value = true;
+  const support = await getMsaaSupport();
+  if (support?.counts.length) {
+    msaaCounts.value = support.counts;
+    sampleCount.value = clampSampleCount(sampleCount.value);
   }
 }
 updateMsaaSupport();
 const videoCodec = ref('h264');
+const encoder = ref('auto');
+const ffmpegPreset = ref('medium');
 
-const bitrate = ref('8M');
+const bitrateControl = ref('CRF');
+const bitrate = ref('28');
+const hwAccel = ref(true);
 const fxaa = ref(false);
+const ffmpegThread = ref(false);
+const audioFormat = ref('flac');
+const audioBit = ref<number | undefined>(undefined);
+const targetAudio = ref(48000);
 const volumeMusic = ref(1);
 const volumeSfx = ref(1);
 const bufferSize = ref(256);
@@ -284,6 +709,7 @@ const flidX = ref(false);
 const handSplit = ref(false);
 const disableLoading = ref(false);
 
+/** `<v-img>` used the raw path, which the webview cannot load — Tauri needs an asset URL. */
 const avatarUrl = computed(() => {
   if (!playerAvatar.value) return '';
   try {
@@ -293,9 +719,127 @@ const avatarUrl = computed(() => {
   }
 });
 
+const videoFormat = ref('mp4');
+const video = ref(false);
+watch([audioFormat, video], ([newAudio, newVideo]) => {
+  if (newAudio === 'flac' && newVideo) {
+    video.value = false;
+    videoFormat.value = 'mp4';
+    toast(t('video-format-flac-error'), 'error');
+  }
+});
+watch(videoFormat, (val) => {
+  video.value = val === 'mov';
+});
+
+const VULKAN_CODEC = 'h264';
+
+function parseBitrateBps(raw: string): number | null {
+  const s = raw.trim().toLowerCase().replace(/\s+/g, '');
+  if (!s) return null;
+  let num = s;
+  let mult = 1;
+  if (s.endsWith('kbps')) {
+    num = s.slice(0, -4);
+    mult = 1e3;
+  } else if (s.endsWith('mbps')) {
+    num = s.slice(0, -4);
+    mult = 1e6;
+  } else if (s.endsWith('k')) {
+    num = s.slice(0, -1);
+    mult = 1e3;
+  } else if (s.endsWith('m')) {
+    num = s.slice(0, -1);
+    mult = 1e6;
+  }
+  const n = Number(num);
+  return Number.isFinite(n) && n > 0 ? n * mult : null;
+}
+
+/** Keep in sync with `encoder_qp()` in src-tauri/src/render.rs. */
+function resolveVulkanQp(control: string, bitrate: string, width: number, height: number, fps: number): number {
+  if (control.toUpperCase() === 'CBR') {
+    const bps = parseBitrateBps(bitrate);
+    if (!bps) return 28;
+    const bpp = bps / Math.max(width * height * Math.max(fps, 1), 1);
+    return Math.min(51, Math.max(1, Math.round(28 - 6 * Math.log2(bpp / 0.04))));
+  }
+  const raw = bitrate.trim();
+  const crf = Number(raw);
+  return Math.min(51, Math.max(1, Math.round(raw && Number.isFinite(crf) ? crf : 28)));
+}
+
+const vulkanEligible = computed(
+  () =>
+    hwAccel.value &&
+    ((videoCodec.value === VULKAN_CODEC && (encoder.value === 'auto' || encoder.value === 'vulkan')) || (videoCodec.value === 'av1' && encoder.value === 'vulkan')),
+);
+
+const vulkanControls = computed(() => hwAccel.value && encoder.value === 'vulkan');
+// The built-in H.264 session supports constant QP only. AV1 and ffmpeg HEVC support CBR.
+const vulkanQpOnly = computed(() => vulkanControls.value && videoCodec.value === VULKAN_CODEC);
+const bitrateControls = computed(() => [
+  // Keep CRF as the stored value for compatibility with existing presets and the backend.
+  { value: 'CRF', title: vulkanControls.value ? 'QP' : 'CRF' },
+  ...(!vulkanQpOnly.value ? [{ value: 'CBR', title: 'CBR' }] : []),
+]);
+const bitrateLabel = computed(() => (bitrateControl.value === 'CBR' ? t('bitrate') : vulkanControls.value ? 'QP' : 'CRF'));
+const qualityMin = computed(() => (vulkanControls.value ? 1 : 0));
+const qualityMax = computed(() => (!vulkanControls.value && videoCodec.value === 'av1' ? 63 : 51));
+
+// Display CBR in kbps, while keeping the ffmpeg-compatible value in RenderConfig.
+const bitrateInput = computed({
+  get: () => {
+    if (bitrateControl.value !== 'CBR') return bitrate.value;
+    const bps = parseBitrateBps(bitrate.value);
+    return bps === null ? '' : String(bps / 1000);
+  },
+  set: (value: string | number) => {
+    const raw = String(value).trim();
+    bitrate.value = bitrateControl.value === 'CBR' && raw ? `${raw}k` : raw;
+  },
+});
+
+function setBitrateControl(value: unknown) {
+  const next = value === 'CBR' && !vulkanQpOnly.value ? 'CBR' : 'CRF';
+  if (next === bitrateControl.value) return;
+  const [width, height] = resolutionDimensions.value ?? [1920, 1080];
+  const pixels = Math.max(width * height * Math.max(Number(fps.value) || 60, 1), 1);
+  if (next === 'CBR') {
+    const raw = bitrate.value.trim();
+    const quality = raw && Number.isFinite(Number(raw)) ? Number(raw) : 28;
+    // Inverse of the backend's bitrate-to-QP estimate; this is an initial bitrate,
+    // not a guarantee that different encoders will produce equivalent quality.
+    const kbps = (pixels * 0.04 * 2 ** ((28 - quality) / 6)) / 1000;
+    bitrate.value = `${Math.max(1, Math.round(kbps))}k`;
+  } else {
+    const bps = parseBitrateBps(bitrate.value);
+    const quality = bps === null ? 28 : Math.round(28 - 6 * Math.log2(bps / pixels / 0.04));
+    bitrate.value = String(Math.min(qualityMax.value, Math.max(qualityMin.value, quality)));
+  }
+  bitrateControl.value = next;
+}
+
+watch(vulkanQpOnly, (qpOnly) => {
+  if (qpOnly) setBitrateControl('CRF');
+});
+
+/** Normalize the existing encoder controls into the values the backend reads. */
+function resolveEncoderParams(width: number, height: number) {
+  const storedControl = bitrateControl.value.toUpperCase() === 'CBR' ? 'CBR' : 'CRF';
+  const control = vulkanQpOnly.value ? 'CRF' : storedControl;
+  const value =
+    (vulkanEligible.value || vulkanControls.value) && control === 'CRF'
+      ? String(resolveVulkanQp(storedControl, bitrate.value, width, height, parseInt(fps.value) || 60))
+      : bitrate.value.trim();
+  return { encoder: encoder.value, bitrateControl: control, bitrate: value };
+}
+
 const pctLabel = (value: number) => `${Math.round(value * 100)}%`;
 const numLabel = (value: number) => value.toFixed(2);
 
+/* A `type` rather than an `interface` so it satisfies `MdSelect`'s `items` prop: TypeScript
+   only gives object *literal* types an implicit index signature, never interfaces. */
 type Respack = {
   name: string;
   path: string | null;
@@ -311,10 +855,16 @@ async function updateRespacks() {
 }
 updateRespacks();
 
+/**
+ * The select carries `index`, not the object: the old `<v-select>` had no `item-value`, so
+ * Vuetify fell back to the *title* and stored the name string — leaving `respack.path`
+ * undefined and silently dropping `resPackPath` from every render.
+ */
 function onRespackChange(value: unknown) {
   respack.value = respacks.value.find((x) => x.index === Number(value)) ?? respacks.value[0];
 }
 
+/* See `Respack`: a `type`, not an `interface`, for `MdSelect`'s `items` prop. */
 type Preset = {
   name: string;
   key: string;
@@ -325,6 +875,7 @@ const DEFAULT_PRESET: Preset = {
   key: 'default',
   config: {
     resolution: [1920, 1080],
+    ffmpegPreset: 'medium',
     endingLength: -2.0,
     disableLoading: true,
     chartDebug: false,
@@ -332,10 +883,15 @@ const DEFAULT_PRESET: Preset = {
     chartRatio: 1,
     bufferSize: 256,
     fps: 60,
+    hardwareAccel: true,
     videoCodec: 'h264',
-    bitrateControl: 'CBR',
-    bitrate: '8M',
+    encoder: 'auto',
+    bitrateControl: 'CRF',
+    bitrate: '28',
     targetAudio: 48000,
+    video: false,
+    audioBit: undefined,
+    audioFormat: 'flac',
     background: false,
     aggressive: false,
     challengeColor: 'golden',
@@ -347,7 +903,7 @@ const DEFAULT_PRESET: Preset = {
     particle: true,
     playerAvatar: null,
     playerName: '',
-    playerRks: 15,
+    playerRks: 1.45,
     sampleCount: 4,
     resPackPath: null,
     speed: 1,
@@ -355,6 +911,7 @@ const DEFAULT_PRESET: Preset = {
     volumeSfx: 1,
     combo: 'AUTOPLAY',
     watermark: '',
+    ffmpegThread: false, // Enabling FFmpeg threads to save memory will actually cause jank.
     showProgressText: false,
     showTimeText: false,
     handSplit: false,
@@ -388,6 +945,7 @@ async function updatePresets() {
 }
 updatePresets();
 
+/** Replaces `<v-select return-object>` — the select carries `key`, the object is looked up. */
 function onPresetChange(value: unknown) {
   const found = presets.value.find((x) => x.key === String(value));
   if (!found) return;
@@ -408,17 +966,20 @@ async function openRespackFolder() {
 }
 
 async function buildConfig(): Promise<RenderConfig | null> {
+  const dimensions = resolutionDimensions.value;
+  if (!dimensions) {
+    toast(t('resolution-invalid'), 'error');
+    return null;
+  }
   if (!validateFields(form.value)) {
     toast(t('has-error'), 'error');
     return null;
   }
-  const [w, h] = resolution.value.split('x').map(Number);
-  if (parseBitrateBps(bitrate.value) === null) {
-    toast(t('bitrate-invalid'), 'error');
-    return null;
-  }
+  const [w, h] = dimensions;
+  const encoderParams = resolveEncoderParams(w, h);
   return {
     resolution: [w, h],
+    ffmpegPreset: ffmpegPreset.value || 'medium',
     endingLength: parseFloat(endingLength.value),
     disableLoading: disableLoading.value,
     chartDebug: chartDebug.value,
@@ -426,13 +987,18 @@ async function buildConfig(): Promise<RenderConfig | null> {
     chartRatio: chartRatio.value,
     bufferSize: bufferSize.value,
     fps: parseInt(fps.value),
+    hardwareAccel: hwAccel.value,
     videoCodec: videoCodec.value,
-    bitrateControl: 'CBR',
-    bitrate: bitrate.value.trim(),
-    targetAudio: 48000,
+    encoder: encoderParams.encoder,
+    bitrateControl: encoderParams.bitrateControl,
+    bitrate: encoderParams.bitrate,
+    targetAudio: targetAudio.value,
     background: background.value,
     handSplit: handSplit.value,
     noteSpeedFactor: noteSpeedFactor.value,
+    video: video.value,
+    audioBit: audioFormat.value === 'wav' ? audioBit.value : undefined,
+    audioFormat: audioFormat.value,
     bar: bar.value,
     aggressive: aggressive.value,
     challengeColor: STD_CHALLENGE_COLORS[challengeColors.value.indexOf(challengeColor.value)],
@@ -452,6 +1018,7 @@ async function buildConfig(): Promise<RenderConfig | null> {
     volumeSfx: volumeSfx.value,
     combo: combo.value,
     watermark: watermark.value,
+    ffmpegThread: ffmpegThread.value,
     scoreAmin: scoreAmin.value,
     uiLine: render.value.includes(renderList.value[0]),
     uiScore: render.value.includes(renderList.value[1]),
@@ -466,8 +1033,9 @@ async function buildConfig(): Promise<RenderConfig | null> {
 }
 
 function applyConfig(c: RenderConfig) {
-  c = normalizeRenderConfig(c);
   resolution.value = c.resolution.join('x');
+  customResolution.value = !RESOLUTIONS.some((item) => item.value === resolution.value);
+  ffmpegPreset.value = c.ffmpegPreset || 'medium';
   endingLength.value = String(c.endingLength);
   disableLoading.value = c.disableLoading;
   chartDebug.value = c.chartDebug;
@@ -475,11 +1043,20 @@ function applyConfig(c: RenderConfig) {
   chartRatio.value = c.chartRatio;
   bufferSize.value = c.bufferSize;
   fps.value = String(c.fps);
-  videoCodec.value = c.videoCodec || 'h264';
-  bitrate.value = c.bitrate || '8M';
+  hwAccel.value = c.hardwareAccel;
+  videoCodec.value = c.videoCodec || VULKAN_CODEC;
+  encoder.value = c.encoder || 'auto';
+  bitrateControl.value = (c.bitrateControl || 'CRF').toUpperCase() === 'CBR' ? 'CBR' : 'CRF';
+  bitrate.value = c.bitrate || (bitrateControl.value === 'CBR' ? '5000k' : '28');
+  // Normalize legacy Vulkan H.264 CBR presets using the same estimate as the backend.
+  if (vulkanQpOnly.value) setBitrateControl('CRF');
+  targetAudio.value = c.targetAudio;
   background.value = c.background ?? false;
   handSplit.value = c.handSplit ?? false;
   noteSpeedFactor.value = c.noteSpeedFactor;
+  video.value = c.video;
+  audioFormat.value = c.audioFormat || 'flac';
+  audioBit.value = c.audioBit;
   aggressive.value = c.aggressive;
   challengeColor.value = challengeColors.value[STD_CHALLENGE_COLORS.indexOf(c.challengeColor)];
   challengeRank.value = String(c.challengeRank);
@@ -499,6 +1076,7 @@ function applyConfig(c: RenderConfig) {
   watermark.value = c.watermark;
   bar.value = c.bar ?? false;
   scoreAmin.value = c.scoreAmin;
+  ffmpegThread.value = c.ffmpegThread ?? false;
   render.value = [];
   const list = renderList.value;
   if ((c.uiLine ?? true) && list[0]) render.value.push(list[0]);
@@ -513,13 +1091,10 @@ function applyConfig(c: RenderConfig) {
 }
 defineExpose({ buildConfig, applyConfig });
 
-const presetDialog = ref(false);
-const presetName = ref('');
-
 async function createPreset() {
   const config = await buildConfig();
   if (!config) return;
-  const name = presetName.value.trim();
+  const name = prompt(t('preset-create-title'));
   if (!name) return;
   if (name === 'default') {
     toast(t('preset-cannot-use-default'), 'error');
@@ -529,15 +1104,14 @@ async function createPreset() {
     await invoke('add_preset', { name, config });
     await updatePresets();
     preset.value = presets.value.find((x) => x.key === name) || presets.value[0];
-    presetDialog.value = false;
     toast(t('preset-created'), 'success');
   } catch (e) {
     toastError(e);
   }
 }
-async function deletePreset() {
+async function deletePreset(key = preset.value.key) {
   try {
-    await invoke('remove_preset', { name: preset.value.key });
+    await invoke('remove_preset', { name: key });
     await updatePresets();
     toast(t('preset-deleted'), 'success');
   } catch (e) {
@@ -559,495 +1133,1105 @@ async function replacePreset() {
 </script>
 
 <template>
-  <form ref="form" class="config-root" @submit.prevent>
+  <form ref="form" class="config-root" :style="rootStyle" @submit.prevent>
+    <!-- ==================================================================
+         Category rail.
 
-    <div class="config-header">
-      <mdui-tabs variant="secondary" :value="activeCategory" :aria-label="t('settings')" @change="onCategoryChange">
-        <mdui-tab v-for="cat in categories" :key="cat.key" :value="cat.key">
-          {{ t(`cat.${cat.key}`) }}
-        </mdui-tab>
-      </mdui-tabs>
-      <div class="preset-toolbar">
-        <MdSelect
-          class="preset-select"
-          variant="outlined"
-          :model-value="preset.key"
-          :items="presets"
-          item-title="name"
-          item-value="key"
-          :label="t('presets')"
-          @update:model-value="onPresetChange" />
-        <mdui-dropdown placement="bottom-end">
-          <mdui-button-icon slot="trigger" :aria-label="t('presets')">
-            <mdui-icon-more-vert></mdui-icon-more-vert>
-          </mdui-button-icon>
-          <mdui-menu>
-            <mdui-menu-item @click="presetName = ''; presetDialog = true">
-              <mdui-icon-add slot="icon"></mdui-icon-add>
-              {{ t('preset-new') }}
-            </mdui-menu-item>
-            <mdui-menu-item :disabled="preset.key === 'default'" @click="replacePreset">
-              <mdui-icon-save--outlined slot="icon"></mdui-icon-save--outlined>
-              {{ t('preset-save') }}
-            </mdui-menu-item>
-            <mdui-menu-item :disabled="preset.key === 'default'" @click="deletePreset">
-              <mdui-icon-delete--outlined slot="icon"></mdui-icon-delete--outlined>
-              {{ t('preset-delete') }}
-            </mdui-menu-item>
-          </mdui-menu>
-        </mdui-dropdown>
+         The same six destinations, drawn the way the app's own navigation rail
+         is drawn: one full-height pill per destination with the icon beside the
+         label, the list centred in the rail, and a single indicator that
+         travels between rows instead of each row painting its own background.
+         That is what makes a selection read as one object moving rather than as
+         two rows lighting up.
+
+         This is also why a step page hides the app rail: two rails side by side
+         with the same treatment would read as one column that broke in half.
+         ================================================================== -->
+    <nav ref="railEl" class="config-rail" :aria-label="t('settings')">
+      <span class="rail-indicator" :class="{ 'is-ready': indicatorReady }" :style="indicatorStyle" aria-hidden="true"></span>
+
+      <div class="rail-list">
+        <button
+          v-for="cat in categories"
+          :key="cat.key"
+          :ref="setRailItemRef(cat.key)"
+          type="button"
+          class="rail-item"
+          :class="{
+            'is-active': railActive === cat.key,
+            'is-peek-target': peek !== null && peekTarget === cat.key,
+          }"
+          :aria-current="railActive === cat.key ? 'page' : undefined"
+          @click="selectCategory(cat.key)">
+          <span class="rail-item-icon">
+            <component :is="cat.icon" class="icon-inactive" />
+            <component :is="cat.activeIcon" class="icon-active" />
+          </span>
+          <span class="rail-item-label">{{ t(`cat.${cat.key}`) }}</span>
+        </button>
       </div>
-    </div>
+    </nav>
 
-    <div class="config-pane">
-
-      <div class="settings-scroll" :class="{ 'has-floating-actions': floatingActions }">
-
-        <div v-show="activeCategory === 'output'" class="settings-stack">
-          <section class="settings-section">
-            <h2 class="section-title">{{ t('group.resolution-fps') }}</h2>
-            <div class="setting-card">
-              <div class="field-row">
-                <MdCombobox v-model="resolution" :items="RESOLUTIONS" :label="t('resolution')" />
-              </div>
-              <div class="field-row">
-                <MdTextField v-model="fps" variant="outlined" inputmode="numeric" :label="t('fps')" />
-                <MdSelect v-model="sampleCount" variant="outlined" :items="msaaItems" :label="t('sample-count')" />
-              </div>
-              <div v-if="msaaLoaded" class="field-hint">
-                {{
-                  msaaDevice
-                    ? t('sample-count-device', { device: msaaDevice, max: maxMsaa })
-                    : t('sample-count-unknown')
-                }}
-              </div>
+    <div ref="paneEl" class="config-pane" :style="paneStyle" @pointermove="onPanePointerMove" @pointerleave="onPanePointerLeave" @click="onStackClick">
+      <div
+        ref="stackEl"
+        class="stack-area"
+        :class="{ 'is-peek-top': peek === 'top' }"
+        :style="stackStyle">
+        <div class="card-stack">
+          <!-- ==================== PRESETS ==================== -->
+          <section
+            class="category-card"
+            :class="cardClasses('preset')"
+            :style="cardDepth('preset')"
+            :aria-hidden="activeCategory !== 'preset' ? 'true' : undefined"
+            :inert="activeCategory !== 'preset'">
+            <span class="sheet-tab" :class="sheetTab('preset')" aria-hidden="true">
+              {{ t('cat.preset') }}
+            </span>
+            <div class="card-head">
+              <h2 class="card-title">{{ t('presets') }}</h2>
             </div>
-          </section>
-
-          <section class="settings-section">
-            <h2 class="section-title">{{ t('video-codec') }}</h2>
-            <div class="setting-card">
-              <div class="field-row">
-                <MdSelect v-model="videoCodec" variant="outlined" :items="VIDEO_CODECS" :label="t('video-codec')" />
-              </div>
-
-            </div>
-          </section>
-
-          <section class="settings-section">
-            <h2 class="section-title">{{ t('group.bitrate') }}</h2>
-            <div class="setting-card">
-              <div class="field-row">
-                <MdTextField v-model="bitrate" variant="outlined" required :label="t('bitrate')" :helper="t('bitrate-hint')" />
-              </div>
-            </div>
-          </section>
-
-          <section class="settings-section">
-            <h2 class="section-title">{{ t('group.performance') }}</h2>
-            <div class="setting-card">
-              <div class="switch-grid">
-                <TipSwitch v-model="fxaa" :label="t('fxaa')" :tooltip="t('fxaa-tips')" />
-              </div>
-            </div>
-          </section>
-        </div>
-
-        <div v-show="activeCategory === 'recording'" class="settings-stack">
-          <section class="settings-section">
-            <h2 class="section-title">{{ t('group.volume') }}</h2>
-            <div class="setting-card">
-              <div class="setting-item">
-                <span class="md3-icon-badge item-icon"><mdui-icon-music-note></mdui-icon-music-note></span>
-                <span class="item-label">{{ t('volume-music') }}</span>
-
-                <span class="item-value">{{ pctLabel(volumeMusic) }}</span>
-              </div>
-              <MdSlider v-model="volumeMusic" class="item-slider" :aria-label="t('volume-music')" :min="0" :max="2" :step="0.01" :labelFormatter="pctLabel" />
-              <mdui-divider></mdui-divider>
-              <div class="setting-item">
-                <span class="md3-icon-badge item-icon"><mdui-icon-volume-up></mdui-icon-volume-up></span>
-                <span class="item-label">{{ t('volume-sfx') }}</span>
-                <span class="item-value">{{ pctLabel(volumeSfx) }}</span>
-              </div>
-              <MdSlider v-model="volumeSfx" class="item-slider" :aria-label="t('volume-sfx')" :min="0" :max="2" :step="0.01" :labelFormatter="pctLabel" />
-            </div>
-          </section>
-
-        </div>
-
-        <div v-show="activeCategory === 'game'" class="settings-stack">
-          <section class="settings-section">
-            <h2 class="section-title">{{ t('group.chart-scale') }}</h2>
-            <div class="setting-card">
-              <div class="setting-item">
-                <span class="item-label">{{ t('chart_ratio') }}</span>
-                <span class="item-value">{{ numLabel(chartRatio) }}</span>
-              </div>
-              <MdSlider v-model="chartRatio" class="item-slider" :aria-label="t('chart_ratio')" :min="0.05" :max="1" :step="0.01" :labelFormatter="numLabel" />
-              <mdui-divider></mdui-divider>
-              <div class="setting-item">
-                <span class="item-label">{{ t('note-speed-factor') }}</span>
-                <span class="item-value">{{ numLabel(noteSpeedFactor) }}</span>
-              </div>
-              <MdSlider v-model="noteSpeedFactor" class="item-slider" :aria-label="t('note-speed-factor')" :min="0.1" :max="2" :step="0.01" :labelFormatter="numLabel" />
-              <mdui-divider></mdui-divider>
-              <div class="switch-grid">
-                <TipSwitch v-model="background" :label="t('background')" />
-                <TipSwitch v-model="bar" :label="t('bar')" />
-                <TipSwitch v-model="scoreAmin" :label="t('score-anim')" />
-              </div>
-            </div>
-          </section>
-
-          <section class="settings-section">
-            <h2 class="section-title">{{ t('group.text-ending') }}</h2>
-            <div class="setting-card">
-              <div class="field-row">
-                <MdTextField v-model="combo" variant="outlined" :label="t('combo')" />
-                <MdTextField v-model="watermark" variant="outlined" :label="t('watermark')" />
-              </div>
-              <div class="field-row">
-                <MdTextField v-model="endingLength" variant="outlined" inputmode="decimal" :label="t('ending-length')" />
-              </div>
-            </div>
-          </section>
-        </div>
-
-        <div v-show="activeCategory === 'graphics'" class="settings-stack">
-          <section class="settings-section">
-            <h2 class="section-title">{{ t('group.respack') }}</h2>
-            <div class="setting-card">
-              <div class="respack-row">
-                <MdSelect
-                  class="respack-select"
-                  variant="outlined"
-                  :model-value="respack.index"
-                  :items="respacks"
-                  item-title="name"
-                  item-value="index"
-                  :label="t('respack')"
-                  @update:model-value="onRespackChange" />
-                <mdui-tooltip :content="t('refresh')">
-                  <mdui-button-icon :aria-label="t('refresh')" @click="updateRespacks">
-                    <mdui-icon-refresh></mdui-icon-refresh>
+            <div class="settings-scroll">
+              <div class="preset-list">
+                <div
+                  v-for="item in presets"
+                  :key="item.key"
+                  class="preset-row"
+                  :class="{ 'is-active': item.key === preset.key }"
+                  role="button"
+                  tabindex="0"
+                  @click="onPresetChange(item.key)"
+                  @keydown.enter="onPresetChange(item.key)">
+                  <mdui-icon-check class="preset-check" aria-hidden="true"></mdui-icon-check>
+                  <span class="preset-name">{{ item.name }}</span>
+                  <mdui-button-icon v-if="item.key !== 'default'" class="preset-delete" :aria-label="t('preset-delete')" @click.stop="deletePreset(item.key)">
+                    <mdui-icon-delete--outlined aria-hidden="true"></mdui-icon-delete--outlined>
                   </mdui-button-icon>
-                </mdui-tooltip>
-                <mdui-tooltip :content="t('open-folder')">
-                  <mdui-button-icon :aria-label="t('open-folder')" @click="openRespackFolder">
-                    <mdui-icon-folder-open></mdui-icon-folder-open>
-                  </mdui-button-icon>
-                </mdui-tooltip>
-              </div>
-            </div>
-          </section>
-
-          <section class="settings-section">
-            <h2 class="section-title">{{ t('group.note-scale') }}</h2>
-            <div class="setting-card">
-              <div class="setting-item">
-                <span class="item-label">{{ t('note-scale') }}</span>
-                <span class="item-value">{{ numLabel(noteScale) }}</span>
-              </div>
-              <MdSlider v-model="noteScale" class="item-slider" :aria-label="t('note-scale')" :min="0" :max="5" :step="0.05" :labelFormatter="numLabel" />
-            </div>
-          </section>
-
-          <section class="settings-section">
-            <h2 class="section-title">{{ t('group.effects') }}</h2>
-            <div class="setting-card">
-              <div class="switch-grid">
-                <TipSwitch v-model="doubleHint" :label="t('double-hint')" />
-                <TipSwitch v-model="aggressive" :label="t('aggressive')" :tooltip="t('aggressive-tips')" />
-                <TipSwitch v-model="disableParticle" :label="t('disable-particle')" />
-                <TipSwitch v-model="disableEffect" :label="t('disable-effect')" />
-              </div>
-            </div>
-          </section>
-
-          <section class="settings-section">
-            <h2 class="section-title">{{ t('group.ui') }}</h2>
-            <div class="setting-card">
-
-              <div class="ui-grid">
-                <MdCheckbox
-                  v-for="item in renderList"
-                  :key="item"
-                  :model-value="render.includes(item)"
-                  @update:model-value="checked => { checked ? render.push(item) : render = render.filter(x => x !== item) }">
-                  {{ item }}
-                </MdCheckbox>
-              </div>
-            </div>
-          </section>
-        </div>
-
-        <div v-show="activeCategory === 'player'" class="settings-stack">
-          <section class="settings-section">
-            <h2 class="section-title">{{ t('group.profile') }}</h2>
-            <div class="setting-card">
-              <div class="avatar-row">
-                <div class="avatar">
-                  <img v-if="avatarUrl" :src="avatarUrl" alt="" class="avatar-img" />
-                  <mdui-icon-person v-else class="avatar-fallback"></mdui-icon-person>
                 </div>
-                <div class="avatar-text">
-                  <span class="md3-title-medium">{{ t('player-avatar') }}</span>
-                  <span class="md3-caption">{{ playerName || t('player-name') }}</span>
-                </div>
-                <mdui-button variant="outlined" @click="chooseAvatar">
-                  <mdui-icon-image--outlined slot="icon"></mdui-icon-image--outlined>
-                  {{ t('player-avatar') }}
+              </div>
+              <div class="preset-actions">
+                <mdui-button variant="outlined" @click="createPreset">
+                  <mdui-icon-add slot="icon"></mdui-icon-add>
+                  {{ t('preset-new') }}
+                </mdui-button>
+                <mdui-button variant="outlined" :disabled="preset.key === 'default'" @click="replacePreset">
+                  <mdui-icon-save--outlined slot="icon"></mdui-icon-save--outlined>
+                  {{ t('preset-save') }}
                 </mdui-button>
               </div>
-              <div class="field-row">
-                <MdTextField v-model="playerName" variant="outlined" :label="t('player-name')" />
-                <MdTextField v-model="playerRks" variant="outlined" inputmode="decimal" :label="t('player-rks')" />
-              </div>
             </div>
           </section>
+          <!-- ==================== OUTPUT ==================== -->
+          <section
+            class="category-card"
+            :class="cardClasses('output')"
+            :style="cardDepth('output')"
+            :aria-hidden="activeCategory !== 'output' ? 'true' : undefined"
+            :inert="activeCategory !== 'output'">
+            <span class="sheet-tab" :class="sheetTab('output')" aria-hidden="true">
+              {{ t('cat.output') }}
+            </span>
+            <div class="card-head">
+              <CardCrumb :label="t('cat.output')" />
+              <CardSearch v-model="search" />
+            </div>
+            <div class="settings-scroll">
+              <section class="settings-section">
+                <h2 class="section-title">{{ t('group.resolution-fps') }}</h2>
+                <div class="setting-line">
+                  <span class="line-label">{{ t('resolution') }}</span>
+                  <MdSelect v-model="resolutionSelection" variant="outlined" :items="resolutionItems" :label="t('resolution')" />
+                  <span class="line-desc">{{ t('resolution-desc') }}</span>
+                </div>
+                <div v-if="customResolution" class="setting-line">
+                  <span class="line-label">{{ t('resolution-custom-label') }}</span>
+                  <MdTextField v-model="resolution" variant="outlined" :label="t('resolution-custom-label')" placeholder="3440x1440" required />
+                </div>
+                <div class="setting-line">
+                  <span class="line-label">{{ t('fps') }}</span>
+                  <MdTextField v-model="fps" variant="outlined" inputmode="numeric" :label="t('fps')" class="line-num" />
+                  <span class="line-desc">{{ t('fps-desc') }}</span>
+                </div>
+              </section>
 
-          <section class="settings-section">
-            <h2 class="section-title">{{ t('group.challenge') }}</h2>
-            <div class="setting-card">
-              <div class="field-row">
-                <MdTextField v-model="challengeRank" variant="outlined" inputmode="numeric" :label="t('challenge-rank')" />
-                <MdSelect v-model="challengeColor" variant="outlined" :items="challengeColors" :label="t('challenge-color')" />
-              </div>
+              <section class="settings-section">
+                <h2 class="section-title">{{ t('group.encoder') }}</h2>
+                <div class="setting-line">
+                  <span class="line-label">{{ t('video-codec') }}</span>
+                  <MdSelect v-model="videoCodec" variant="outlined" :items="VIDEO_CODECS" :label="t('video-codec')" />
+                </div>
+                <div class="setting-line is-child">
+                  <span class="line-label">{{ t('encoder-select') }}</span>
+                  <MdSelect v-model="encoder" variant="outlined" :items="ENCODERS" :label="t('encoder-select')" />
+                  <span class="line-desc">{{ t('encoder-select-desc') }}</span>
+                </div>
+                <p v-if="encoder === 'dx12'" class="line-desc">{{ t('encoder-dx12-hint') }}</p>
+                <div class="setting-line is-child">
+                  <span class="line-label">{{ t('ffmpeg-preset') }}</span>
+                  <MdSelect v-model="ffmpegPreset" variant="outlined" :items="FFMPEG_PRESETS" :label="t('ffmpeg-preset')" />
+                  <span class="line-desc">{{ t('ffmpeg-preset-desc') }}</span>
+                </div>
+                <div class="setting-line">
+                  <span class="line-label">{{ t('video-format') }}</span>
+                  <MdSelect v-model="videoFormat" variant="outlined" :items="VIDEO_FORMAT" :label="t('video-format')" />
+                  <span class="line-desc">{{ t('video-format-desc') }}</span>
+                </div>
+              </section>
+
+              <section class="settings-section">
+                <h2 class="section-title">{{ t('group.bitrate') }}</h2>
+                <div class="setting-line">
+                  <span class="line-label">{{ t('bitrate-control') }}</span>
+                  <MdSelect :model-value="bitrateControl" variant="outlined" :items="bitrateControls" :label="t('bitrate-control')" @update:model-value="setBitrateControl" />
+                  <span class="line-desc">{{ t('bitrate-control-desc') }}</span>
+                </div>
+                <div class="setting-line is-child">
+                  <span class="line-label">{{ bitrateLabel }}</span>
+                  <MdTextField
+                    v-model="bitrateInput"
+                    variant="outlined"
+                    type="number"
+                    :inputmode="bitrateControl === 'CBR' ? 'decimal' : 'numeric'"
+                    :label="bitrateLabel"
+                    :min="bitrateControl === 'CBR' ? 0.001 : qualityMin"
+                    :max="bitrateControl === 'CBR' ? undefined : qualityMax"
+                    :step="bitrateControl === 'CBR' ? 'any' : 1"
+                    required />
+                  <span class="line-desc">{{ t('bitrate-desc') }}</span>
+                </div>
+              </section>
+
+              <section class="settings-section">
+                <h2 class="section-title">{{ t('group.performance') }}</h2>
+                <div class="setting-line">
+                  <span class="line-label">{{ t('sample-count') }}</span>
+                  <MdSelect v-model="sampleCount" variant="outlined" :items="msaaItems" :label="t('sample-count')" />
+                  <TipSwitch v-model="hwAccel" :label="t('hw-accel')" :tooltip="t('hw-accel-tips')" />
+                </div>
+                <div class="switch-grid">
+                  <TipSwitch v-model="fxaa" :label="t('fxaa')" :desc="t('fxaa-tips')" />
+                  <TipSwitch v-model="ffmpegThread" :label="t('ffmpeg-thread')" :desc="t('ffmpeg-thread-desc')" />
+                </div>
+              </section>
             </div>
           </section>
-        </div>
+          <!-- ==================== RECORDING ==================== -->
+          <section
+            class="category-card"
+            :class="cardClasses('recording')"
+            :style="cardDepth('recording')"
+            :aria-hidden="activeCategory !== 'recording' ? 'true' : undefined"
+            :inert="activeCategory !== 'recording'">
+            <span class="sheet-tab" :class="sheetTab('recording')" aria-hidden="true">
+              {{ t('cat.recording') }}
+            </span>
+            <div class="card-head">
+              <CardCrumb :label="t('cat.recording')" />
+              <CardSearch v-model="search" />
+            </div>
+            <div class="settings-scroll">
+              <section class="settings-section">
+                <h2 class="section-title">{{ t('group.volume') }}</h2>
+                <div class="setting-line is-slider">
+                  <div class="slider-head">
+                    <span class="slider-name">{{ t('volume-music') }}</span>
+                    <span class="line-value">{{ pctLabel(volumeMusic) }}</span>
+                </div>
+                  <MdSlider v-model="volumeMusic" class="line-slider" :min="0" :max="2" :step="0.01" :labelFormatter="pctLabel" :label="t('volume-music')" />
+                </div>
+                <div class="setting-line is-slider">
+                  <div class="slider-head">
+                    <span class="slider-name">{{ t('volume-sfx') }}</span>
+                    <span class="line-value">{{ pctLabel(volumeSfx) }}</span>
+                </div>
+                  <MdSlider v-model="volumeSfx" class="line-slider" :min="0" :max="2" :step="0.01" :labelFormatter="pctLabel" :label="t('volume-sfx')" />
+                </div>
+              </section>
 
-        <div v-show="activeCategory === 'debug'" class="settings-stack">
-          <section class="settings-section">
-            <h2 class="section-title">{{ t('group.debug') }}</h2>
-            <div class="setting-card">
-              <div class="switch-grid">
-                <TipSwitch v-model="chartDebug" :label="t('chart_debug')" />
-                <TipSwitch v-model="flidX" :label="t('flid_x')" />
-                <TipSwitch v-model="handSplit" :label="t('hand-split')" />
-                <TipSwitch v-model="disableLoading" :label="t('disable-loading')" :tooltip="t('disable-loading-tips')" />
-              </div>
+              <section class="settings-section">
+                <h2 class="section-title">{{ t('group.audio-format') }}</h2>
+                <div class="setting-line">
+                  <span class="line-label">{{ t('audio-format') }}</span>
+                  <MdSelect v-model="audioFormat" variant="outlined" :items="AUDIO_FORMATS" :label="t('audio-format')" />
+                  <span class="line-desc">{{ t('audio-format-desc') }}</span>
+                </div>
+                <div class="setting-line is-child">
+                  <span class="line-label">{{ t('audio-bit-depth') }}</span>
+                  <MdSelect v-model="audioBit" variant="outlined" :items="AUDIO_BITS" :label="t('audio-bit-depth')" :disabled="audioFormat !== 'wav'" />
+                  <span class="line-desc">{{ t('audio-bit-depth-desc') }}</span>
+                </div>
+                <div class="setting-line is-child">
+                  <span class="line-label">{{ t('target_audio') }}</span>
+                  <MdSelect v-model="targetAudio" variant="outlined" :items="SAMPLE_RATES" :label="t('target_audio')" />
+                  <span class="line-desc">{{ t('target_audio-desc') }}</span>
+                </div>
+                <div class="setting-line">
+                  <span class="line-label">{{ t('buffer_size') }}</span>
+                  <MdTextField :model-value="String(bufferSize)" @update:model-value="bufferSize = Number($event)" variant="outlined" inputmode="numeric" :label="t('buffer_size')" class="line-num" />
+                </div>
+              </section>
+            </div>
+          </section>
+          <!-- ==================== GAME ==================== -->
+          <section
+            class="category-card"
+            :class="cardClasses('game')"
+            :style="cardDepth('game')"
+            :aria-hidden="activeCategory !== 'game' ? 'true' : undefined"
+            :inert="activeCategory !== 'game'">
+            <span class="sheet-tab" :class="sheetTab('game')" aria-hidden="true">
+              {{ t('cat.game') }}
+            </span>
+            <div class="card-head">
+              <CardCrumb :label="t('cat.game')" />
+              <CardSearch v-model="search" />
+            </div>
+            <div class="settings-scroll">
+              <section class="settings-section">
+                <h2 class="section-title">{{ t('group.chart-scale') }}</h2>
+                <div class="setting-line is-slider">
+                  <div class="slider-head">
+                    <span class="slider-name">{{ t('chart_ratio') }}</span>
+                    <span class="line-value">{{ numLabel(chartRatio) }}</span>
+                </div>
+                  <MdSlider v-model="chartRatio" class="line-slider" :min="0.05" :max="1" :step="0.01" :labelFormatter="numLabel" :label="t('chart_ratio')" />
+                </div>
+                <div class="setting-line is-slider">
+                  <div class="slider-head">
+                    <span class="slider-name">{{ t('note-speed-factor') }}</span>
+                    <span class="line-value">{{ numLabel(noteSpeedFactor) }}</span>
+                </div>
+                  <MdSlider v-model="noteSpeedFactor" class="line-slider" :min="0.1" :max="2" :step="0.01" :labelFormatter="numLabel" :label="t('note-speed-factor')" />
+                </div>
+                <div class="switch-grid">
+                  <TipSwitch v-model="background" :label="t('background')" :desc="t('background-desc')" />
+                  <TipSwitch v-model="bar" :label="t('bar')" :desc="t('bar-desc')" />
+                  <TipSwitch v-model="scoreAmin" :label="t('score-anim')" :desc="t('score-anim-desc')" />
+                </div>
+              </section>
+
+              <section class="settings-section">
+                <h2 class="section-title">{{ t('group.text-ending') }}</h2>
+                <div class="setting-line">
+                  <span class="line-label">{{ t('combo') }}</span>
+                  <MdTextField v-model="combo" variant="outlined" :label="t('combo')" />
+                </div>
+                <div class="setting-line">
+                  <span class="line-label">{{ t('watermark') }}</span>
+                  <MdTextField v-model="watermark" variant="outlined" :label="t('watermark')" />
+                </div>
+                <div class="setting-line">
+                  <span class="line-label">{{ t('ending-length') }}</span>
+                  <MdTextField v-model="endingLength" variant="outlined" inputmode="decimal" :label="t('ending-length')" class="line-num" />
+                </div>
+              </section>
+            </div>
+          </section>
+          <!-- ==================== GRAPHICS ==================== -->
+          <section
+            class="category-card"
+            :class="cardClasses('graphics')"
+            :style="cardDepth('graphics')"
+            :aria-hidden="activeCategory !== 'graphics' ? 'true' : undefined"
+            :inert="activeCategory !== 'graphics'">
+            <span class="sheet-tab" :class="sheetTab('graphics')" aria-hidden="true">
+              {{ t('cat.graphics') }}
+            </span>
+            <div class="card-head">
+              <CardCrumb :label="t('cat.graphics')" />
+              <CardSearch v-model="search" />
+            </div>
+            <div class="settings-scroll">
+              <section class="settings-section">
+                <h2 class="section-title">{{ t('group.respack') }}</h2>
+                <div class="setting-line">
+                  <span class="line-label">{{ t('respack') }}</span>
+                  <MdSelect
+                    variant="outlined"
+                    :model-value="respack.index"
+                    :items="respacks"
+                    item-title="name"
+                    item-value="index"
+                    :label="t('respack')"
+                    @update:model-value="onRespackChange" />
+                  <span class="line-desc">{{ t('respack-desc') }}</span>
+                  <mdui-tooltip :content="t('refresh')">
+                    <mdui-button-icon @click="updateRespacks">
+                      <mdui-icon-refresh aria-hidden="true"></mdui-icon-refresh>
+                      <span class="md-sr-only">{{ t('refresh') }}</span>
+                    </mdui-button-icon>
+                  </mdui-tooltip>
+                  <mdui-tooltip :content="t('open-folder')">
+                    <mdui-button-icon @click="openRespackFolder">
+                      <mdui-icon-folder-open aria-hidden="true"></mdui-icon-folder-open>
+                      <span class="md-sr-only">{{ t('open-folder') }}</span>
+                    </mdui-button-icon>
+                  </mdui-tooltip>
+                </div>
+              </section>
+
+              <section class="settings-section">
+                <h2 class="section-title">{{ t('group.note-scale') }}</h2>
+                <div class="setting-line is-slider">
+                  <div class="slider-head">
+                    <span class="slider-name">{{ t('note-scale') }}</span>
+                    <span class="line-value">{{ numLabel(noteScale) }}</span>
+                </div>
+                  <MdSlider v-model="noteScale" class="line-slider" :min="0" :max="5" :step="0.05" :labelFormatter="numLabel" :label="t('note-scale')" />
+                </div>
+              </section>
+
+              <section class="settings-section">
+                <h2 class="section-title">{{ t('group.effects') }}</h2>
+                <div class="switch-grid">
+                  <TipSwitch v-model="doubleHint" :label="t('double-hint')" :desc="t('double-hint-desc')" />
+                  <TipSwitch v-model="aggressive" :label="t('aggressive')" :desc="t('aggressive-tips')" />
+                  <TipSwitch v-model="disableParticle" :label="t('disable-particle')" :desc="t('disable-particle-desc')" />
+                  <TipSwitch v-model="disableEffect" :label="t('disable-effect')" :desc="t('disable-effect-desc')" />
+                </div>
+              </section>
+
+              <section class="settings-section">
+                <h2 class="section-title">{{ t('group.ui') }}</h2>
+                <div class="chip-row">
+                  <mdui-chip
+                    v-for="item in renderList"
+                    :key="item"
+                    variant="filter"
+                    selectable
+                    :selected="render.includes(item)"
+                    @change="
+                      (e: Event) => {
+                        (e.target as any).selected ? render.push(item) : (render = render.filter((x) => x !== item));
+                      }
+                    ">
+                    {{ item }}
+                  </mdui-chip>
+                <p class="line-desc">{{ t('render-list-desc') }}</p>
+                </div>
+              </section>
+            </div>
+          </section>
+          <!-- ==================== PLAYER ==================== -->
+          <section
+            class="category-card"
+            :class="cardClasses('player')"
+            :style="cardDepth('player')"
+            :aria-hidden="activeCategory !== 'player' ? 'true' : undefined"
+            :inert="activeCategory !== 'player'">
+            <span class="sheet-tab" :class="sheetTab('player')" aria-hidden="true">
+              {{ t('cat.player') }}
+            </span>
+            <div class="card-head">
+              <CardCrumb :label="t('cat.player')" />
+              <CardSearch v-model="search" />
+            </div>
+            <div class="settings-scroll">
+              <section class="settings-section">
+                <h2 class="section-title">{{ t('group.profile') }}</h2>
+                <div class="setting-line">
+                  <div class="avatar">
+                    <img v-if="avatarUrl" :src="avatarUrl" alt="" class="avatar-img" />
+                    <mdui-icon-person v-else class="avatar-fallback"></mdui-icon-person>
+                </div>
+                  <mdui-button variant="outlined" @click="chooseAvatar">
+                    <mdui-icon-image--outlined slot="icon"></mdui-icon-image--outlined>
+                    {{ t('player-avatar') }}
+                  </mdui-button>
+                  <span class="line-desc">{{ t('player-avatar-desc') }}</span>
+                </div>
+                <div class="setting-line">
+                  <span class="line-label">{{ t('player-name') }}</span>
+                  <MdTextField v-model="playerName" variant="outlined" :label="t('player-name')" />
+                </div>
+                <div class="setting-line">
+                  <span class="line-label">{{ t('player-rks') }}</span>
+                  <MdTextField v-model="playerRks" variant="outlined" inputmode="decimal" :label="t('player-rks')" class="line-num" />
+                </div>
+              </section>
+
+              <section class="settings-section">
+                <h2 class="section-title">{{ t('group.challenge') }}</h2>
+                <div class="setting-line">
+                  <span class="line-label">{{ t('challenge-rank') }}</span>
+                  <MdTextField v-model="challengeRank" variant="outlined" inputmode="numeric" :label="t('challenge-rank')" class="line-num" />
+                  <span class="line-desc">{{ t('challenge-rank-desc') }}</span>
+                </div>
+                <div class="setting-line is-child">
+                  <span class="line-label">{{ t('challenge-color') }}</span>
+                  <MdSelect v-model="challengeColor" variant="outlined" :items="challengeColors" :label="t('challenge-color')" />
+                </div>
+              </section>
+            </div>
+          </section>
+          <!-- ==================== DEBUG ==================== -->
+          <section
+            class="category-card"
+            :class="cardClasses('debug')"
+            :style="cardDepth('debug')"
+            :aria-hidden="activeCategory !== 'debug' ? 'true' : undefined"
+            :inert="activeCategory !== 'debug'">
+            <span class="sheet-tab" :class="sheetTab('debug')" aria-hidden="true">
+              {{ t('cat.debug') }}
+            </span>
+            <div class="card-head">
+              <CardCrumb :label="t('cat.debug')" />
+              <CardSearch v-model="search" />
+            </div>
+            <div class="settings-scroll">
+              <section class="settings-section">
+                <h2 class="section-title">{{ t('group.debug') }}</h2>
+                <div class="switch-grid">
+                  <TipSwitch v-model="chartDebug" :label="t('chart_debug')" :desc="t('chart_debug-desc')" />
+                  <TipSwitch v-model="flidX" :label="t('flid_x')" :desc="t('flid_x-desc')" />
+                  <TipSwitch v-model="handSplit" :label="t('hand-split')" :desc="t('hand-split-desc')" />
+                  <TipSwitch v-model="disableLoading" :label="t('disable-loading')" :desc="t('disable-loading-tips')" />
+                </div>
+              </section>
             </div>
           </section>
         </div>
       </div>
     </div>
   </form>
-  <mdui-dialog :open="presetDialog" :headline="t('preset-create-title')" close-on-overlay-click @close="presetDialog = false">
-    <MdTextField v-model="presetName" variant="outlined" required :label="t('preset-create-title')" @keydown.enter="createPreset" />
-    <mdui-button slot="action" variant="text" @click="presetDialog = false">{{ t('back') }}</mdui-button>
-    <mdui-button slot="action" variant="filled" :disabled="!presetName.trim()" @click="createPreset">{{ t('preset-save') }}</mdui-button>
-  </mdui-dialog>
 </template>
 
 <style scoped lang="scss">
+@use '../styles/breakpoints' as bp;
 @use '../styles/motion' as mo;
 
-.field-hint {
-  margin: 0;
-  font-size: var(--mdui-typescale-body-small-size);
-  line-height: var(--mdui-typescale-body-small-line-height);
-  color: rgb(var(--mdui-color-on-surface-variant));
-}
+/* ============================================================
+   ConfigView — landscape tablet MD3
+
+   Shell: MD3 adaptive list-detail. A fixed navigation rail (the leading
+   edge) owns destination switching, and the pane beside it renders exactly
+   one destination. Neither column scrolls as a whole — only `.settings-scroll`
+   does — so the rail and the pane header stay pinned the way a native
+   Android settings app behaves on a landscape tablet.
+
+   Spacing follows MD3's padding/gap model (md32.png): 16dp horizontal pane
+   padding, 24dp between groups, 8dp between a label and its control.
+   ============================================================ */
 
 .config-root {
-  display: flex;
-  flex-direction: column;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
   width: 100%;
   height: 100%;
-  min-width: 0;
   min-height: 0;
   background-color: rgb(var(--mdui-color-surface));
 }
 
-.config-header {
+/* ============================================================
+   Navigation rail — primary destinations
+
+   Same treatment as the app rail in `App.vue`: icon + label rows inside
+   full-height pills, the list centred in the rail, one shared indicator
+   travelling between rows. The row layout and, above all, an indicator that can
+   leave the row it belongs to and overshoot are both outside what
+   `<mdui-navigation-rail>`'s shadow parts allow — which is why this is a plain
+   `<nav>` with the same construction rather than the MD3 element.
+   ============================================================ */
+.config-rail {
+  /* The pill travels on its own spring: the shared `spatial` ones are ζ = 0.9,
+     which overshoots by well under 1% and reads as a plain ease-out. ζ = 0.65 is
+     the smallest overshoot that still reads as a bounce. */
+  --rail-indicator-duration: 423ms;
+  --rail-indicator-spring: cubic-bezier(0.34, 1.26, 0.64, 1);
+
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
   flex-shrink: 0;
-  min-width: 0;
-}
-
-.config-header mdui-tabs {
-  min-width: 0;
-}
-
-.config-header mdui-tabs::part(container) {
+  /* Hugs the widest destination instead of a fixed 80px column: the pills would
+     otherwise end short of the pane, which reads as a gap rather than chrome. */
+  width: fit-content;
+  min-height: 0;
+  padding: 12px;
+  overflow-x: hidden;
+  overflow-y: auto;
+  background-color: rgb(var(--mdui-color-surface));
   scrollbar-width: none;
 }
 
-.config-header mdui-tab {
-  flex-shrink: 0;
-  min-width: 64px;
+.config-rail::-webkit-scrollbar {
+  display: none;
 }
 
-.preset-toolbar {
-  display: flex;
+/* A grid, not a flex column, so every pill shares one column width: labels differ
+   in length per locale, and ragged pill edges would leave a different gap between
+   each row and the pane. It also keeps the indicator's width constant, so only
+   its position animates.
+
+   Centred with `margin-block: auto` rather than `justify-content: center`: auto
+   margins resolve to 0 once the list is taller than the rail, so an overflowing
+   rail still starts at the first destination and scrolls, where `center` would
+   push the top items out of reach. */
+.rail-list {
+  display: grid;
+  gap: 4px;
+  margin-block: auto;
+}
+
+@supports (transition-timing-function: linear(0, 1)) {
+  /* prettier-ignore */
+  .config-rail {
+    --rail-indicator-spring: linear(0, 0.0157, 0.0579, 0.1196, 0.1948, 0.2783, 0.3658, 0.4538, 0.5396, 0.6209, 0.6964, 0.765, 0.826, 0.8793, 0.9248, 0.9629, 0.994, 1.0186, 1.0374, 1.051, 1.0602, 1.0656, 1.0679, 1.0676, 1.0654, 1.0616, 1.0568, 1.0513, 1.0454, 1.0394, 1.0335, 1.0278, 1.0225, 1.0177, 1.0133, 1.0095, 1.0062, 1.0034, 1.0011, 0.9993, 0.9979, 0.9968, 0.9961, 0.9956, 0.9954, 0.9954, 0.9955, 0.9957, 0.996, 0.9964, 0.9968, 0.9972, 0.9976, 0.998, 0.9983, 0.9987, 1);
+  }
+}
+
+/* Positioned against the rail's padding box and moved with a transform, so the
+   pill is never re-laid-out while it travels — only composited. `opacity` is the
+   only thing animated before `is-ready`, which keeps the very first measurement
+   (from 0,0) from being animated in from the top-left corner. */
+.rail-indicator {
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: 0;
+  border-radius: var(--mdui-shape-corner-full);
+  background-color: rgb(var(--mdui-color-secondary-container));
+  opacity: 0;
+  pointer-events: none;
+  will-change: transform;
+  transition: opacity var(--app-motion-duration-effects-fast) linear;
+}
+
+.rail-indicator.is-ready {
+  opacity: 1;
+  transition:
+    transform var(--rail-indicator-duration) var(--rail-indicator-spring),
+    width var(--app-motion-duration-effects-default) var(--app-motion-spring-effects-default),
+    height var(--app-motion-duration-effects-default) var(--app-motion-spring-effects-default),
+    opacity var(--app-motion-duration-effects-fast) linear;
+}
+
+.rail-item {
+  position: relative;
+  z-index: 1;
+  display: inline-flex;
   align-items: center;
-  gap: 8px;
-  padding: 16px var(--app-page-padding, 16px);
-  width: 100%;
-  max-width: var(--app-content-max-width, 840px);
-  margin: 0 auto;
+  gap: 12px;
+  min-height: 56px;
+  padding: 0 22px 0 18px;
+  border: 0;
+  border-radius: var(--mdui-shape-corner-full);
+  background: none;
+  color: rgb(var(--mdui-color-on-surface-variant));
+  font-family: inherit;
+  font-size: var(--mdui-typescale-label-large-size);
+  font-weight: var(--mdui-typescale-label-large-weight);
+  letter-spacing: var(--mdui-typescale-label-large-tracking);
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+  transition: color var(--app-motion-duration-effects-fast) var(--app-motion-spring-effects-fast);
 }
 
-.preset-select {
-  flex: 1;
-  min-width: 0;
+/* MD3 state layer as a pseudo-element, so hover and press tint the pill
+   underneath instead of painting over it. */
+.rail-item::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background-color: rgb(var(--mdui-color-on-surface));
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity var(--app-motion-duration-effects-fast) var(--app-motion-spring-effects-fast);
 }
 
+.rail-item:hover::before {
+  opacity: 0.06;
+}
+
+/* The destination the rim points at answers the pointer too — the same state layer
+   a hover paints — so the lit row and the sheet named in the accent colour read as
+   the same thing. */
+.rail-item.is-peek-target::before {
+  opacity: 0.06;
+}
+
+.rail-item:active::before {
+  opacity: 0.12;
+}
+
+.rail-item.is-active {
+  color: rgb(var(--mdui-color-on-secondary-container));
+}
+
+.rail-item.is-active::before {
+  background-color: rgb(var(--mdui-color-on-secondary-container));
+}
+
+.rail-item:focus-visible {
+  outline: 2px solid rgb(var(--mdui-color-primary));
+  outline-offset: -2px;
+}
+
+/* Both icon states are stacked in one grid cell and cross-faded, so the
+   outlined→filled swap is a colour change rather than a pop. */
+.rail-item-icon {
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  width: 24px;
+  height: 24px;
+  font-size: 24px;
+}
+
+.rail-item-icon > * {
+  grid-area: 1 / 1;
+  transition: opacity var(--app-motion-duration-effects-fast) var(--app-motion-spring-effects-fast);
+}
+
+.rail-item-icon .icon-active {
+  opacity: 0;
+}
+
+.rail-item.is-active .rail-item-icon .icon-inactive {
+  opacity: 0;
+}
+
+.rail-item.is-active .rail-item-icon .icon-active {
+  opacity: 1;
+}
+
+/* ============================================================
+   Detail pane
+   ============================================================ */
 .config-pane {
   display: flex;
   flex-direction: column;
-  flex: 1;
   min-width: 0;
   min-height: 0;
+}
+
+/* The preset row is part of each card rather than a page header above the stack:
+   it names and manages the configuration the card holds, so it belongs on the
+   sheet — and being on every sheet means switching destinations never makes the
+   row disappear. Only the front card's copy is reachable; the rest are behind
+   `inert` cards. */
+.card-head {
+  position: relative;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 14px 24px 0;
+}
+
+/* A section's own rule leaves the pane within a few pixels of scroll, so during a
+   hand-over the crumb lays one down here — on the fold, at the content width — and
+   `CardCrumb` writes its weight as the heading climbs. Unset on cards without a crumb,
+   where it stays invisible. */
+.card-head::after {
+  content: '';
+  position: absolute;
+  inset: auto 24px 0;
+  height: 1px;
+  background-color: rgba(var(--mdui-color-outline-variant), var(--crumb-rule, 0));
+  pointer-events: none;
+}
+
+.card-title {
+  margin: 0;
+  font-size: var(--mdui-typescale-title-small-size);
+  font-weight: 500;
+  letter-spacing: 0.01em;
+  color: rgb(var(--mdui-color-on-surface));
+}
+
+/* ---------- Card stack ----------
+   One card per destination, stacked like sheets: the active card sits at the front
+   and the others fan out behind it, up and to the right — the direction the pages of
+   a stack actually lean. Switching a destination moves every sheet on the same
+   spring; the overlap itself is what says "these are alternatives", not "this is a
+   long page".
+
+   The box is inset by `FAN_GUTTER` at the top and on the trailing edge: that is the
+   room the fan needs at rest. A peek leans the back sheets a little past the inset —
+   paper leaving the edge of the stack is the point of the gesture — while the front
+   sheet stays exactly on the box. */
+.stack-area {
+  position: relative;
+  /* Width comes from the script (see `cardWidth`: the pane's width less the rim), so
+     the sheet fills the pane and the rim lives in the pane's own trailing edge; the
+     height is the pane's, so the sheet keeps filling the page vertically. */
+  flex: 1;
+  min-height: 0;
+  margin: 16px auto 20px;
+}
+
+.card-stack {
+  position: absolute;
+  inset: var(--fan-gutter) var(--fan-gutter) 0 0;
+}
+
+.category-card {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border-radius: var(--mdui-shape-corner-extra-large);
+  /* `surface`, not a container tint: the group cards inside keep their own
+     `container-low` fill, which a tinted sheet would flatten. The hairline is ink
+     rather than a tonal outline — a fan of six sheets needs an edge you can trace,
+     and grey-on-grey dissolves into the paper beside it. */
+  background-color: rgb(var(--mdui-color-surface));
+  border: 1px solid rgba(var(--mdui-color-on-surface), 0.38);
+  box-shadow: var(--mdui-elevation-level1);
+  /* A page is a surface, not a document: dragging across it must not leave a
+     selection behind. Fields take one of their own. */
+  user-select: none;
+  /* `cardDepth` places the sheet; the spring is for the sheets that actually move —
+     the front one carries no transform at all. */
+  @include mo.spatial((transform, box-shadow), $speed: slow);
+
+  /* How far a sheet defocuses during a hand-off. Blur is the one thing that can
+     hold the eye across a swap: the sheet leaving keeps its place and its ink, it
+     just loses resolution, so the sheet arriving does not have to fade in beside
+     it — it simply comes back into focus. */
+  --switch-blur: 6px;
+}
+
+/* f(x) = x², sampled: CSS cannot declare a curve by formula, and `linear()` is
+   the only easing that can bend this sharply without a cubic-bezier guess. The
+   slow start is the point — the sheet stays readable through the first third of
+   the hand-off, then lets go all at once. */
+@keyframes card-defocus {
+  from {
+    filter: blur(0);
+  }
+  to {
+    filter: blur(var(--switch-blur));
+  }
+}
+
+.category-card.is-defocus {
+  animation: card-defocus var(--switch-duration, 180ms)
+    linear(0, 0.0156 12.5%, 0.0625 25%, 0.1406 37.5%, 0.25 50%, 0.3906 62.5%, 0.5625 75%, 0.7656 87.5%, 1)
+    forwards;
+}
+
+.category-card.is-focus {
+  animation: card-defocus var(--switch-duration, 180ms)
+    linear(0, 0.0156 12.5%, 0.0625 25%, 0.1406 37.5%, 0.25 50%, 0.3906 62.5%, 0.5625 75%, 0.7656 87.5%, 1)
+    reverse forwards;
+}
+
+.category-card.is-active {
+  box-shadow: var(--mdui-elevation-level2);
+}
+
+/* Sheets behind the front one are scenery: not focusable, not scrollable, not
+   clickable (`inert` covers both) and *blank* — only the paper edge is meant to
+   show. A strip of each is always on view, and without this it would show that
+   sheet's own fields, reading as a second form bleeding out of the stack. */
+.category-card:not(.is-active) {
+  pointer-events: none;
+}
+
+.category-card:not(.is-active) > * {
+  visibility: hidden;
+}
+
+.category-card:not(.is-active) .settings-scroll {
+  overflow: hidden;
+}
+
+/* ---------- Sheet tabs ----------
+   Each sheet writes its own name on the paper the fan uncovers: bare ink, no chip,
+   no fill, and only while the stack is peeked. A strip is barely `FAN_STEP` wide,
+   so the name runs *along* the exposed edge — down it on the trailing rim, across
+   it on the top rim, where every sheet lines up on the same diagonal. Both sit
+   clear of the 28px corner radius, which would clip text tucked into the corner. */
+.sheet-tab {
+  position: absolute;
+  right: 2px;
+  bottom: 26px;
+  writing-mode: vertical-rl;
+  font-size: var(--mdui-typescale-label-small-size);
+  line-height: 1;
+  letter-spacing: 0.08em;
+  color: rgb(var(--mdui-color-on-surface-variant));
+  opacity: 0;
+  transition: opacity var(--app-motion-duration-effects-fast) var(--app-motion-spring-effects-fast);
+  pointer-events: none;
+}
+
+/* The sheet in hand takes part in the row like any other — including on the top
+   rim, where the header's 16px padding keeps the name clear of the presets row.
+   Inset on the trailing rim because there it is written inside the sheet's own
+   margin, where the settings column's scrollbar runs. */
+.category-card.is-active .sheet-tab {
+  right: 12px;
+}
+
+.stack-area.is-peek-top .category-card .sheet-tab {
+  top: 2px;
+  bottom: auto;
+  right: 22px;
+  writing-mode: horizontal-tb;
+}
+
+/* The strip under the pointer answers in the accent colour: this is the sheet a
+   click would take you to. The page in hand answers itself. */
+.sheet-tab.is-peek-target {
+  color: rgb(var(--mdui-color-primary));
+}
+
+/* …and behind the front sheet every child is blanked, which would take the tab
+   with it. */
+.category-card:not(.is-active) > .sheet-tab {
+  visibility: visible;
+}
+
+/* Written only while the fan is open, and only by the sheet that owns its strip.
+   The delay is on the way in alone: an outgoing peek has to clear at once. */
+.sheet-tab.is-shown {
+  opacity: 1;
+  transition-delay: var(--tab-delay, 0ms);
 }
 
 .settings-scroll {
+
   flex: 1;
-  min-width: 0;
   min-height: 0;
   overflow-y: auto;
-  overscroll-behavior-y: contain;
-  padding: 0 var(--app-page-padding, 16px) var(--app-section-gap, 24px);
-  scroll-padding-bottom: 24px;
+  scrollbar-width: thin;
+  padding: 4px 24px 24px;
+  scroll-behavior: smooth;
 }
 
-.settings-scroll.has-floating-actions {
-  padding-bottom: calc(96px + env(safe-area-inset-bottom));
-  scroll-padding-bottom: calc(96px + env(safe-area-inset-bottom));
-}
-
-.settings-stack {
-  display: flex;
-  flex-direction: column;
-  gap: var(--app-section-gap, 24px);
-  width: 100%;
-  max-width: var(--app-content-max-width, 840px);
-  margin: 0 auto;
+/* English labels are longer than their Chinese counterparts; the column widens
+   instead of letting every other row wrap to two lines. */
+/* The sheet takes no selection (see `.category-card`), but a field is still a
+   field: its own text stays selectable. */
+.settings-scroll input,
+.settings-scroll textarea {
+  user-select: text;
 }
 
 .settings-section {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  min-width: 0;
+  padding-bottom: 8px;
 
   @include mo.enter-rise(10px);
   @include mo.stagger(6, 40ms, 40ms);
 }
 
+/* The rule rides on the title, not on the section: a filtered-out section is
+   `display: none`, which still counts as a previous sibling, so a section's own
+   border would end up drawn above whichever section happened to come first. */
 .section-title {
-  margin: 0;
-  padding: 0;
+  margin: 0 0 8px;
+  padding-top: 16px;
+  /* `CardCrumb` writes `--crumb-fade` on the section it is currently claiming, so the
+     rule above a title goes away together with the hand-over — same weight, same
+     scroll position, and it stops when the scroll stops. Unset elsewhere. */
+  border-top: 1px solid rgba(var(--mdui-color-outline-variant), var(--crumb-fade, 1));
   font-size: var(--mdui-typescale-title-small-size);
-  font-weight: var(--mdui-typescale-title-small-weight);
+  font-weight: 500;
   line-height: var(--mdui-typescale-title-small-line-height);
-  letter-spacing: var(--mdui-typescale-title-small-tracking);
-  color: rgb(var(--mdui-color-primary));
+  letter-spacing: 0.01em;
+  color: rgb(var(--mdui-color-on-surface));
 }
 
-.setting-card {
-  background-color: rgb(var(--mdui-color-surface-container-low));
-  border-radius: var(--mdui-shape-corner-medium);
-  padding: var(--app-card-padding, 16px);
-  min-width: 0;
+.settings-section {
+  --line-label: 124px;
+}
+
+.setting-line {
   display: flex;
-  flex-direction: column;
-  gap: 16px;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0 10px;
+  min-height: 34px;
+  margin-bottom: 8px;
+  min-width: 0;
 }
 
-.field-row {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: 16px;
+/* The label column starts where the section title does, not where the control
+   does: right-aligned labels drift away from the title by however long the text
+   happens to be, so nothing in the sheet shared a left edge. Left-aligned, every
+   label lines up with the title above it and the controls still share the column
+   the fixed width guarantees. */
+.line-label {
+  flex: 0 0 var(--line-label);
+  min-width: 0;
+  text-align: left;
+  font-size: var(--mdui-typescale-body-large-size);
+  line-height: 1.35;
+  color: rgb(var(--mdui-color-on-surface-variant));
 }
 
-.field-row > :only-child {
-  grid-column: 1 / -1;
+html[lang='en'] .settings-section {
+  --line-label: 136px;
+}
+
+/* MD3 nests sub-items on the 8dp grid: one step (16dp) of padding, no extra
+   column arithmetic — the row keeps its own label/control rhythm, it is simply
+   placed one step deeper. */
+.setting-line.is-child {
+  padding-left: 24px;
+}
+
+.setting-line.is-slider {
+  display: block;
+}
+
+.slider-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: 15px;
+  color: rgb(var(--mdui-color-on-surface-variant));
+}
+
+.setting-line > :is(mdui-select, mdui-text-field) {
+  flex: 0 1 200px;
+  min-width: 0;
+}
+
+.setting-line > .line-num {
+  flex: 0 0 80px;
+}
+
+.setting-line :deep(mdui-text-field)::part(label),
+.setting-line :deep(mdui-select)::part(text-field__label) {
+  display: none;
+}
+
+.setting-line :deep(mdui-text-field)::part(container),
+.setting-line :deep(mdui-select)::part(text-field__container) {
+  border-radius: var(--mdui-shape-corner-small);
+}
+
+.setting-line :deep(mdui-text-field)::part(input),
+.setting-line :deep(mdui-select)::part(text-field__input) {
+  padding-block: 5px;
+  font-size: var(--mdui-typescale-body-large-size);
+}
+
+.line-desc {
+  flex: 0 0 calc(100% - var(--line-label) - 10px);
+  margin: 1px 0 0 calc(var(--line-label) + 10px);
+  font-size: 11px;
+  line-height: 1.5;
+  color: rgb(var(--mdui-color-on-surface-variant));
+  opacity: 0.7;
 }
 
 .switch-grid {
   display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: 8px 16px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px 24px;
+  padding: 6px 0 2px;
 }
 
-.setting-item {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  min-height: 40px;
+.line-slider {
+  display: block;
+  width: 100%;
 }
 
-.item-icon {
-  width: 40px;
-  height: 40px;
-  font-size: 24px;
-}
-
-.item-label {
-  flex: 1;
-  min-width: 0;
-  font-size: var(--mdui-typescale-body-large-size);
-  line-height: var(--mdui-typescale-body-large-line-height);
-  overflow-wrap: anywhere;
-  color: rgb(var(--mdui-color-on-surface));
-}
-
-.item-value {
+.line-value {
+  flex: 0 0 auto;
   min-width: 3.5rem;
   text-align: right;
-  flex-shrink: 0;
-  color: rgb(var(--mdui-color-primary));
+  font-family: 'Roboto Mono', 'Consolas', monospace;
   font-size: var(--mdui-typescale-body-medium-size);
-  font-weight: var(--mdui-typescale-label-large-weight);
+  font-weight: 600;
   font-variant-numeric: tabular-nums;
+  color: rgb(var(--mdui-color-primary));
 }
 
-.item-slider {
-  display: block;
-  padding: 0;
-}
-
-.respack-row {
+.chip-row {
   display: flex;
-  align-items: center;
   flex-wrap: wrap;
   gap: 8px;
+  padding: 6px 0 2px;
 }
 
-.respack-select {
-  flex: 1 1 100%;
-  min-width: 0;
+.is-hidden {
+  display: none;
 }
 
-.ui-grid {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: 0 16px;
+.preset-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 12px 0 4px;
+  border-top: 1px solid rgb(var(--mdui-color-outline-variant));
 }
 
-.avatar-row {
-  display: grid;
-  grid-template-columns: 48px minmax(0, 1fr);
+.preset-row {
+  position: relative;
+  display: flex;
   align-items: center;
-  gap: 12px;
+  gap: 8px;
+  min-height: 40px;
+  padding: 0 4px 0 34px;
+  border-radius: var(--mdui-shape-corner-small);
+  font-size: 15px;
+  color: rgb(var(--mdui-color-on-surface));
+  cursor: pointer;
+  transition: background-color var(--app-motion-duration-effects-fast) var(--app-motion-spring-effects-fast);
 }
 
-.avatar-row mdui-button {
-  grid-column: 1 / -1;
+.preset-row:hover {
+  background-color: rgba(var(--mdui-color-on-surface), 0.06);
+}
+
+.preset-row.is-active {
+  color: rgb(var(--mdui-color-primary));
+}
+
+.preset-row:focus-visible {
+  outline: 2px solid rgb(var(--mdui-color-primary));
+  outline-offset: -2px;
+}
+
+.preset-check {
+  position: absolute;
+  left: 8px;
+  font-size: 18px;
+  opacity: 0;
+  color: rgb(var(--mdui-color-primary));
+}
+
+.preset-row.is-active .preset-check {
+  opacity: 1;
+}
+
+.preset-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.preset-actions {
+  display: flex;
+  gap: 8px;
+  padding-bottom: 12px;
 }
 
 .avatar {
-  width: 48px;
-  height: 48px;
+  width: 44px;
+  height: 44px;
   flex-shrink: 0;
   display: flex;
   align-items: center;
   justify-content: center;
   border-radius: var(--mdui-shape-corner-full);
   overflow: hidden;
-  background-color: rgb(var(--mdui-color-secondary-container));
+  background-color: rgb(var(--mdui-color-surface-variant));
   color: rgb(var(--mdui-color-on-surface-variant));
 }
 
@@ -1058,48 +2242,66 @@ async function replacePreset() {
 }
 
 .avatar-fallback {
-  font-size: 2rem;
+  font-size: 1.5rem;
 }
 
-.avatar-text {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  flex: 1;
-  min-width: 0;
-  overflow-wrap: anywhere;
-}
+/* ============================================================
+   Breakpoints — MD3 window size classes
 
-mdui-button-icon {
-  width: var(--app-touch-target, 48px);
-  height: var(--app-touch-target, 48px);
-}
+   `large` (>=1080px) shows the rail with a measured, centred grid; `medium`
+   (600–1079px) narrows the rail and lets the grid fill the pane; `compact`
+   (<600px) moves the rail to a horizontal scroller above the pane, because a
+   fixed side rail would eat most of a phone-width window.
 
-.respack-row mdui-tooltip:first-of-type {
-  margin-inline-start: auto;
-}
+   The previous `max-width: 839px` block was labelled "compact" but 839px is
+   actually the top of `medium`, so 600–839px windows incorrectly got the
+   horizontal rail. The named mixins make that class of mistake impossible.
+   ============================================================ */
 
-@media (min-width: 600px) {
-  .field-row,
-  .ui-grid {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
+@include bp.below-large {
+  .settings-scroll {
+
+    padding: 4px 20px 24px;
   }
-
-  .respack-select {
-    flex: 1;
-  }
-
-  .respack-row mdui-tooltip:first-of-type {
-    margin-inline-start: 0;
-  }
-
-  .avatar-row {
-    grid-template-columns: 48px minmax(0, 1fr) auto;
-  }
-
-  .avatar-row mdui-button {
-    grid-column: auto;
+  .card-head {
+    padding: 12px 20px 0;
   }
 }
 
+@include bp.compact {
+  /* The rail keeps its pills but gives up height and padding: at phone width the
+     pane needs the room more than the labels do, and a full 56px row would push
+     the last destination out of the rail. */
+  .config-rail {
+    padding: 8px;
+  }
+  .rail-item {
+    min-height: 44px;
+    padding: 0 16px 0 12px;
+    gap: 8px;
+    font-size: var(--mdui-typescale-label-medium-size);
+  }
+  .rail-item-icon {
+    width: 20px;
+    height: 20px;
+    font-size: 20px;
+  }
+  .card-head {
+    /* The row wraps at phone width, so the select takes the full measure and the
+       three actions fall onto their own line. */
+    padding: 8px 16px 0;
+  }
+  .settings-scroll {
+    padding: 4px 16px 20px;
+  }
+  .setting-line {
+    padding-block: 4px;
+  }
+  .setting-line > :is(mdui-select, mdui-text-field) {
+    flex: 1 1 140px;
+  }
+  .switch-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
 </style>

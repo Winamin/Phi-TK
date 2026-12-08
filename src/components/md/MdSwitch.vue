@@ -1,17 +1,37 @@
 <script setup lang="ts">
+import { nextTick, onMounted, ref, watch } from 'vue';
+import { labelShadowControl } from '../../a11y';
+
 /**
  * `v-model`-capable wrapper around `<mdui-switch>`.
  *
  * `<mdui-switch>` carries its state in `checked`, not `value` — binding `value` would
  * silently do nothing. All other attributes fall through.
  */
-defineProps<{
+const props = defineProps<{
   modelValue?: boolean;
+  label?: string;
 }>();
 
 const emit = defineEmits<{
   'update:modelValue': [value: boolean];
 }>();
+
+const el = ref<HTMLElement>();
+
+function syncLabel() {
+  labelShadowControl(el.value, 'input[type="checkbox"]', props.label ?? '');
+}
+
+onMounted(syncLabel);
+
+watch(
+  () => props.label,
+  async () => {
+    await nextTick();
+    syncLabel();
+  },
+);
 
 function onChange(e: Event) {
   emit('update:modelValue', (e.target as HTMLInputElement).checked);
@@ -19,15 +39,5 @@ function onChange(e: Event) {
 </script>
 
 <template>
-  <mdui-switch class="md-switch" :checked="modelValue" @change="onChange"></mdui-switch>
+  <mdui-switch ref="el" :checked="modelValue" @change="onChange"></mdui-switch>
 </template>
-
-<style scoped>
-.md-switch {
-  flex-shrink: 0;
-  width: 52px;
-  height: var(--app-touch-target, 48px);
-  vertical-align: middle;
-  touch-action: manipulation;
-}
-</style>

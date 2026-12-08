@@ -1,5 +1,6 @@
 <i18n>
   en:
+    already-running: Phi TK is already running
 
     prev-step: Previous
     next-step: Next
@@ -19,16 +20,18 @@
     choose-drop: Drag and drop chart file here
     parsing: Parsing chart…
 
-    hero:
-      tagline: Turn chart into a shareable video.
-    cards:
-      open: Open a chart
-      open-desc: Archive or an unpacked folder
     recent:
-      unavailable: This chart is no longer available. Please select it again.
       title: Recent charts
       empty: Charts you open will show up here
-      clear: Clear
+      expand: Show all charts
+      search: Search by name, charter or level…
+      lost: This chart is gone
+      remove: Remove from history
+      prev: Previous chart
+      next: Next chart
+      open: Open this chart
+      open-hint: Click the cover to open it
+      no-match: No chart matches that search
     close: Close
     shortcuts:
       title: Keyboard shortcuts
@@ -46,8 +49,6 @@
     illustrator: Illustrator
     level: Level
     aspect: Aspect ratio
-    aspect-width: Aspect width
-    aspect-height: Aspect height
     dim: Background dim
     hold_cover: Hold Head Partial Cover
 
@@ -60,7 +61,6 @@
     preview: Preview
     render: Render
     play: Play
-    actions: Chart actions
 
     render-started: Rendering has started!
     see-tasks: See tasks
@@ -68,7 +68,10 @@
     duration: Elapsed
     render-status: 'Progress: {progress}% | FPS: {fps} | ETA: {estimate}'
 
+    ffmpeg-not-found: You haven't installed ffmpeg yet. Please download FFmpeg.exe and put it in the specific folder.
+
   zh-CN:
+    already-running: Phi TK 已经在运行
 
     prev-step: 上一步
     next-step: 下一步
@@ -88,16 +91,18 @@
     choose-drop: 拖拽谱面文件到此处
     parsing: 解析谱面中…
 
-    hero:
-      tagline: 把谱面变成可以分享的视频
-    cards:
-      open: 打开谱面
-      open-desc: 压缩包或已解压的文件夹
     recent:
-      unavailable: 谱面文件已失效，请重新选择。失效记录已移除。
-      title: 最近打开
+      title: 历史打开谱面
       empty: 打开过的谱面会出现在这里
-      clear: 清空
+      expand: 展开历史谱面
+      search: 搜索谱面、谱师或难度…
+      lost: 该谱面已丢失
+      remove: 从历史中删除
+      prev: 上一个
+      next: 下一个
+      open: 打开此谱面
+      open-hint: 点击封面即可加载
+      no-match: 没有匹配的谱面
     close: 关闭
     shortcuts:
       title: 键盘快捷键
@@ -115,8 +120,6 @@
     illustrator: 画师
     level: 难度
     aspect: 宽高比
-    aspect-width: 比例宽度
-    aspect-height: 比例高度
     dim: 背景昏暗程度
     hold_cover: Hold 头部遮罩
 
@@ -126,10 +129,9 @@
     edit-hint: Enter 保存 · Esc 取消
     illustration-failed: 曲绘加载失败
 
-    preview: 预览
+    preview: 演示
     render: 渲染
     play: 游玩
-    actions: 谱面操作
 
     render-started: 视频开始渲染了！
     see-tasks: 查看任务列表
@@ -137,26 +139,35 @@
     duration: 耗时
     render-status: '进度：{progress}% | FPS: {fps} | 预计：{estimate}'
 
+    ffmpeg-not-found: 笨蛋怎么没安装 FFmpeg。请下载 FFmpeg.exe 并放置在指定文件夹内。
+
   </i18n>
 
 <script setup lang="ts">
-import { ref, computed, onMounted, onUnmounted, nextTick } from 'vue';
+import { ref, computed, onMounted, onUnmounted, nextTick, reactive } from 'vue';
 import { useRouter } from 'vue-router';
 import { useI18n } from 'vue-i18n';
 import { watch } from 'vue';
 import { invoke } from '@tauri-apps/api/core';
-import { importChart, pickChartFiles } from './chart-files';
+import { getOutputPathArg } from './outputPath';
 import { convertFileSrc } from '@tauri-apps/api/core';
-import { toastError, toast, isString, validateFields } from './common';
+import { toastError, toast, anyFilter, isString, validateFields } from './common';
 import type { ChartInfo, FileDropEvent, Task } from './model';
 import ConfigView from './components/ConfigView.vue';
+import ChartLoadingPreview from './components/ChartLoadingPreview.vue';
 import MdTextField from './components/md/MdTextField.vue';
 import MdSlider from './components/md/MdSlider.vue';
 import MdSwitch from './components/md/MdSwitch.vue';
 import moment from 'moment';
+import * as dialog from '@tauri-apps/plugin-dialog';
+import * as shell from '@tauri-apps/plugin-shell';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import gsap from 'gsap';
+import { prefersReducedMotion } from './a11y';
 const { t } = useI18n();
+
+// Tauri's `listen` resolves asynchronously, so a component unmounted before it settles
+// must still release the handle — hence the `disposed` guard.
 let disposed = false;
 const unlistenFns: UnlistenFn[] = [];
 
@@ -169,6 +180,11 @@ onUnmounted(() => {
   unlistenFns.forEach((unlisten) => unlisten());
   unlistenFns.length = 0;
 });
+
+if (!(await invoke('is_the_only_instance'))) {
+  await dialog.message(t('already-running'));
+  await invoke('exit_program');
+}
 
 const router = useRouter();
 
@@ -183,32 +199,39 @@ const choosingChart = ref(false),
   parsingChart = ref(false);
 
 const flipCardRef = ref<HTMLElement>();
+const previewRef = ref<InstanceType<typeof ChartLoadingPreview> | null>(null);
 
 async function chooseChart(folder?: boolean) {
-  if (choosingChart.value || parsingChart.value) return;
+  if (choosingChart.value) return;
   choosingChart.value = true;
   try {
-    const [file] = await pickChartFiles(!!folder);
-    if (file) await loadChart(file);
-  } catch (error) {
-    toastError(error);
+    let file = folder
+      ? await dialog.open({ directory: true })
+      : await dialog.open({
+          filters: [
+            {
+              name: t('choose.filter-name'),
+              extensions: ['zip', 'pez'],
+            },
+            anyFilter(),
+          ],
+        });
+    if (!file) return;
+    await loadChart(file as string);
   } finally {
     choosingChart.value = false;
   }
 }
 
-async function loadChart(file: string, recent = false) {
-  if (parsingChart.value) return;
+async function loadChart(file: string) {
   try {
     parsingChart.value = true;
-    const imported = await importChart(file);
-    chartPath = imported.path;
-    chartInfo.value = imported.info;
+    chartPath = file;
     renderCover.value = null;
     clearChartIllustration();
-    loadChartIllustration(imported.path, chartInfo.value.illustration);
-    if (recent) recentCharts.value = recentCharts.value.filter((entry) => entry.path !== file);
-    rememberChart(chartInfo.value, imported.path);
+    chartInfo.value = (await invoke('parse_chart', { path: file })) as ChartInfo;
+    loadChartIllustration(file, chartInfo.value.illustration);
+    rememberChart(chartInfo.value, file);
     aspectWidth.value = String(chartInfo.value.aspectRatio);
     aspectHeight.value = '1.0';
     for (let asp of [
@@ -227,11 +250,7 @@ async function loadChart(file: string, recent = false) {
     await nextTick();
     performFlip();
   } catch (e) {
-    if (recent) {
-      recentCharts.value = recentCharts.value.filter((item) => item.path !== file);
-      localStorage.setItem(RECENT_KEY, JSON.stringify(recentCharts.value));
-      toast(t('recent.unavailable'), 'warning');
-    } else toastError(e);
+    toastError(e);
   } finally {
     parsingChart.value = false;
   }
@@ -241,6 +260,7 @@ function performFlip() {
   stepIndex.value = 2;
   nextTick(() => {
     if (flipCardRef.value) {
+      if (prefersReducedMotion()) return;
       gsap.from(flipCardRef.value, {
         scale: 0.96,
         opacity: 0,
@@ -263,11 +283,6 @@ const form = ref<HTMLFormElement>();
 
 const configView = ref<typeof ConfigView>();
 async function buildParams() {
-  if (!chartInfo.value || !configView.value) return null;
-  if (!validateFields(form.value)) {
-    toast(t('has-error'), 'error');
-    return null;
-  }
   let config = await configView.value!.buildConfig();
   if (!config) return null;
   const aspect = tryParseAspect();
@@ -288,9 +303,16 @@ watch([aspectWidth, aspectHeight], () => {
 
 async function postRender() {
   try {
+    if (!(await invoke('test_ffmpeg'))) {
+      await dialog.message(t('ffmpeg-not-found'));
+      await invoke('open_app_folder');
+      await shell.open('https://github.com/BtbN/FFmpeg-Builds/releases');
+      return false;
+    }
     let params = await buildParams();
     if (!params) return false;
-    await invoke('post_render', { params });
+    const outputPath = getOutputPathArg();
+    await invoke('post_render', { params, outputPath });
     return true;
   } catch (e) {
     toastError(e);
@@ -324,28 +346,6 @@ async function playChart() {
   }
 }
 
-const actionsOpen = ref(false);
-const actionBusy = ref(false);
-
-async function runAction(action: 'render' | 'preview' | 'play') {
-  if (actionBusy.value) return;
-  actionsOpen.value = false;
-  actionBusy.value = true;
-  try {
-    if (action === 'render') {
-      if (await postRender()) stepIndex.value = 4;
-    } else if (action === 'preview') {
-      await previewChart();
-    } else {
-      await playChart();
-    }
-  } finally {
-    actionBusy.value = false;
-  }
-}
-
-watch(step, () => (actionsOpen.value = false));
-
 const renderMsg = ref(''),
   renderProgress = ref<number>(),
   renderDuration = ref<number>();
@@ -363,6 +363,9 @@ track(
     renderProgress.value = payload.progress * 100;
   }),
 );
+// Deliberately does *not* advance `stepIndex`: 'render' is the last step, so incrementing
+// left `step` undefined and blanked the whole view once the render finished. The elapsed
+// time now lands on the render surface instead.
 track(listen('render-done', (msg) => (renderDuration.value = Math.round(msg.payload as number))));
 
 async function fetchRenderCover() {
@@ -372,6 +375,7 @@ async function fetchRenderCover() {
       const task = tasks.find((t) => t.path === chartPath);
       if (task?.cover) {
         renderCover.value = task.cover;
+        // The cover never changes once resolved — no reason to keep hitting the backend.
         stopCoverPolling();
       }
     }
@@ -404,8 +408,7 @@ async function moveNext() {
   if (step.value === 'config') {
     const missing = (['name', 'level', 'charter'] as const).find((key) => !chartInfo.value?.[key].trim());
     if (missing) {
-      const source = previewSvg.value?.querySelector<SVGGraphicsElement>(`[data-preview-key="${missing}"]`);
-      if (source) editPreview(missing, source);
+      previewRef.value?.focusField(missing);
       toast(t('has-error'), 'error');
       return;
     }
@@ -434,13 +437,30 @@ function goBack() {
   }
 }
 
+/* ============================================================================
+   Step chrome.
+
+   Steps above `choose` are plain full-area pages, so `onStepPage` gates which
+   of the two top-level branches renders — the launcher or a step page.
+   ============================================================================ */
+
+/** Whether a step page is showing (i.e. the launcher is unmounted). */
 const onStepPage = computed(() => step.value !== 'choose');
+
+/**
+ * The config and render-options steps are dense forms that want the full window,
+ * so the app rail folds away for them. The render-result step is read-only, and
+ * the user is likely to head for "tasks" next — the rail comes back there.
+ */
+const wantsFullWidth = computed(() => step.value === 'config' || step.value === 'options');
 
 function emitRail(hidden: boolean) {
   window.dispatchEvent(new CustomEvent('rail-hidden', { detail: hidden }));
 }
 
-watch(onStepPage, emitRail, { immediate: true });
+watch(wantsFullWidth, emitRail, { immediate: true });
+// A step flow can end by navigation rather than by the user stepping back, so the
+// rail must be restored on the way out or it would stay hidden for the whole app.
 onUnmounted(() => emitRail(false));
 
 const surfaceTitle = computed(() => t(`steps.${step.value}`));
@@ -452,23 +472,16 @@ function closeSurfaces() {
 const showShortcuts = ref(false);
 
 function onKeydown(e: KeyboardEvent) {
-  if (editingField.value) {
-    if (e.isComposing) return;
-    if (e.key === 'Enter' || e.key === 'Escape') {
-      e.preventDefault();
-      finishPreviewEdit(e.key === 'Enter');
-    } else if (e.key === 'Tab') {
-      e.preventDefault();
-      previewInput.value?.focus();
-    }
-    return;
-  }
+  // The preview's inline editor owns Enter/Esc/Tab while open, and every page-level
+  // shortcut has to stand down behind it.
+  if (previewRef.value?.isEditing) return;
   const target = e.target as HTMLElement | null;
+  // Never hijack keys while the user is typing into a field.
   const typing = !!target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable);
 
   if (e.key === 'Escape') {
-    if (actionsOpen.value) {
-      actionsOpen.value = false;
+    if (historyOpen.value) {
+      closeHistory();
       return;
     }
     if (showShortcuts.value) {
@@ -477,6 +490,13 @@ function onKeydown(e: KeyboardEvent) {
     }
     if (onStepPage.value && !typing) closeSurfaces();
     return;
+  }
+
+  if (!onStepPage.value && !historyOpen.value && !typing) {
+    // The launcher owns the arrow keys while the carousel is up; a step page
+    // takes them over for its own previous/next motion.
+    if (e.key === 'ArrowLeft') moveDeck(-1);
+    if (e.key === 'ArrowRight') moveDeck(1);
   }
 
   if (e.key === '?' && !typing) {
@@ -490,6 +510,8 @@ function onKeydown(e: KeyboardEvent) {
     chooseChart(e.shiftKey);
     return;
   }
+
+  // Arrow-driven stepping mirrors a modal wizard: only active on floating layers.
   if (onStepPage.value && !typing) {
     if (e.key === 'ArrowRight' && step.value === 'config') moveNext();
     if (e.key === 'ArrowLeft') goBack();
@@ -512,30 +534,11 @@ function tryParseAspect(): number | undefined {
   return Number.isFinite(aspect) && aspect > 0 ? aspect : undefined;
 }
 
-type PreviewKey = 'name' | 'composer' | 'level' | 'charter' | 'illustrator' | 'tip';
-type PreviewField = {
-  id: string;
-  key: PreviewKey;
-  label: string;
-  text: string;
-  x: number;
-  y: number;
-  size: number;
-  width: number;
-  anchor?: 'middle';
-  dark?: boolean;
-};
-
-const chartIllustration = ref(''),
-  illustrationLoading = ref(false),
-  previewSvg = ref<SVGSVGElement>(),
-  previewBounds = ref<Record<string, { x: number; y: number; width: number; height: number; size: number }>>({});
+const illustrationLoading = ref(false);
 let illustrationRequest = 0;
 
 function clearChartIllustration() {
   illustrationRequest++;
-  if (chartIllustration.value) URL.revokeObjectURL(chartIllustration.value);
-  chartIllustration.value = '';
   illustrationLoading.value = false;
 }
 
@@ -544,9 +547,9 @@ async function loadChartIllustration(path: string, illustration?: string) {
   const request = illustrationRequest;
   illustrationLoading.value = true;
   try {
-    const data = await invoke<ArrayBuffer | number[]>('load_chart_illustration', { path, illustration });
+    const cover = await invoke<string>('load_chart_illustration', { path, illustration });
     if (disposed || request !== illustrationRequest) return;
-    chartIllustration.value = URL.createObjectURL(new Blob([new Uint8Array(data)]));
+    renderCover.value = cover;
   } catch (e) {
     if (!disposed && request === illustrationRequest) {
       console.error('Failed to load chart illustration:', e);
@@ -557,156 +560,7 @@ async function loadChartIllustration(path: string, illustration?: string) {
   }
 }
 
-const previewHeight = computed(() => 1280 / (tryParseAspect() ?? chartInfo.value?.aspectRatio ?? 16 / 9));
-const previewCardY = computed(() => previewHeight.value * 0.4 - 340.48 / 3.55 / 2);
-const previewBrightness = computed(() => Math.min(1, (0.77 * (1 - (chartInfo.value?.backgroundDim ?? 0.1))) / 0.9));
-const previewFields = computed<PreviewField[]>(() => {
-  if (!chartInfo.value) return [];
-  const info = chartInfo.value,
-    height = previewHeight.value,
-    y = previewCardY.value,
-    cardHeight = 340.48 / 3.55,
-    level = info.level.trim().split(/\s+/);
-  return [
-    { id: 'name', key: 'name', label: 'chart-name', text: info.name, x: 124.98, y: y + cardHeight * 0.35, size: 38, width: 294.91 },
-    { id: 'composer', key: 'composer', label: 'composer', text: info.composer, x: 127.44, y: y + cardHeight * 0.74, size: 19, width: 256 },
-    {
-      id: 'level-number',
-      key: 'level',
-      label: 'level',
-      text: level[level.length - 1]?.match(/[0-9?][0-9?.]*/)?.[0] ?? '?',
-      x: 502,
-      y: y + cardHeight * 0.4,
-      size: 47,
-      width: 88.47,
-      anchor: 'middle',
-      dark: true,
-    },
-    { id: 'level-name', key: 'level', label: 'level', text: level[0] || '?', x: 502, y: y + cardHeight * 0.74, size: 16, width: 78.64, anchor: 'middle', dark: true },
-    { id: 'charter', key: 'charter', label: 'charter', text: info.charter, x: 163.78, y: y + cardHeight * 1.32 + height / 44 + 22, size: 22, width: 371.2 },
-    { id: 'illustrator', key: 'illustrator', label: 'illustrator', text: info.illustrator, x: 142.66, y: y + cardHeight * 1.32 + 56.52 + height / 44 + 22, size: 22, width: 371.2 },
-    { id: 'tip', key: 'tip', label: 'tip', text: info.tip || 'Tip: 彩~虹~课~题~模~式~', x: 67.2, y: height * 0.94 - 14, size: 25, width: 960 },
-  ];
-});
-
-function measurePreviewFields() {
-  const bounds: typeof previewBounds.value = {};
-  for (const field of previewFields.value) {
-    const text = previewSvg.value?.querySelector<SVGTextElement>(`[data-preview-text="${field.id}"]`);
-    if (!text) continue;
-    text.setAttribute('font-size', String(field.size));
-    const width = text.getComputedTextLength();
-    const size = width > field.width ? (field.size * field.width) / width : field.size;
-    text.setAttribute('font-size', String(size));
-    const box = text.getBBox();
-    const padding = field.id === 'name' ? 5 : 4;
-    bounds[field.id] = { x: box.x - padding, y: box.y - padding, width: Math.max(box.width, 24) + padding * 2, height: box.height + padding * 2, size };
-  }
-  previewBounds.value = bounds;
-}
-
-watch([previewFields, step], async () => {
-  await nextTick();
-  measurePreviewFields();
-});
-onMounted(() => document.fonts.ready.then(() => !disposed && measurePreviewFields()));
 onUnmounted(clearChartIllustration);
-
-const editingField = ref<PreviewKey | null>(null),
-  editorValue = ref(''),
-  editorFocused = ref(false),
-  previewEditor = ref<HTMLDivElement>(),
-  previewInput = ref<HTMLInputElement>();
-let editorOriginal: string | null = null,
-  editorSource: SVGGraphicsElement | null = null,
-  editorClosing = false,
-  editorMotion: gsap.core.Tween | undefined;
-const previewLabels: Record<PreviewKey, string> = { name: 'chart-name', composer: 'composer', level: 'level', charter: 'charter', illustrator: 'illustrator', tip: 'tip' };
-const editorRequired = computed(() => editingField.value !== null && ['name', 'level', 'charter'].includes(editingField.value));
-const editorDuration = () => (window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 0.4);
-
-watch(editorValue, (value) => {
-  if (editingField.value && chartInfo.value && !editorClosing) updatePreviewField(editingField.value, value);
-  previewInput.value?.setCustomValidity('');
-});
-
-function updatePreviewField(key: PreviewKey, value: string | null) {
-  if (!chartInfo.value) return;
-  if (key === 'tip') chartInfo.value.tip = value || null;
-  else chartInfo.value[key] = value ?? '';
-}
-
-function previewSourceRect(source: SVGGraphicsElement) {
-  const rect = source.getBoundingClientRect();
-  const text = source.querySelector('text');
-  const scale = (previewSvg.value?.getBoundingClientRect().width ?? 1280) / 1280;
-  return { left: rect.left, top: rect.top, width: Math.max(rect.width, 24), height: rect.height, fontSize: Number(text?.getAttribute('font-size') ?? 22) * scale };
-}
-
-async function editPreview(key: PreviewKey, source: SVGGraphicsElement) {
-  if (editingField.value || !chartInfo.value) return;
-  editorSource = source;
-  editorOriginal = chartInfo.value[key];
-  editorValue.value = chartInfo.value[key] ?? '';
-  editingField.value = key;
-  editorClosing = false;
-  const rect = previewSourceRect(source);
-  await nextTick();
-  if (!previewEditor.value || !previewInput.value) return;
-  gsap.set(previewEditor.value, { ...rect, borderRadius: 0 });
-  previewInput.value.focus({ preventScroll: true });
-  previewInput.value.select();
-  editorFocused.value = true;
-  const width = Math.min(560, window.innerWidth - 48);
-  editorMotion = gsap.to(previewEditor.value, {
-    left: (window.innerWidth - width) / 2,
-    top: (window.innerHeight - 64) / 2,
-    width,
-    height: 64,
-    fontSize: 24,
-    borderRadius: 12,
-    duration: editorDuration(),
-    ease: 'power3.inOut',
-  });
-}
-
-async function finishPreviewEdit(save: boolean) {
-  if (!editingField.value || !chartInfo.value || editorClosing) return;
-  if (save && editorRequired.value && !editorValue.value.trim()) {
-    previewInput.value?.setCustomValidity(t('rules.non-empty'));
-    previewInput.value?.reportValidity();
-    return;
-  }
-  editorClosing = true;
-  const key = editingField.value;
-  updatePreviewField(key, save ? editorValue.value : editorOriginal);
-  editorValue.value = chartInfo.value[key] ?? '';
-  editorFocused.value = false;
-  previewInput.value?.blur();
-  await nextTick();
-  measurePreviewFields();
-  await nextTick();
-  editorMotion?.kill();
-  editorMotion = gsap.to(previewEditor.value!, {
-    ...(editorSource ? previewSourceRect(editorSource) : { opacity: 0 }),
-    borderRadius: 0,
-    duration: editorDuration(),
-    ease: 'power3.inOut',
-    onComplete: () => {
-      editingField.value = null;
-      editorClosing = false;
-      nextTick(() => editorSource?.focus({ preventScroll: true }));
-    },
-  });
-}
-
-watch(step, () => {
-  editorMotion?.kill();
-  editingField.value = null;
-  editorFocused.value = false;
-  editorClosing = false;
-});
-onUnmounted(() => editorMotion?.kill());
 
 /** The dim slider stores 0–1 but reads better as a percentage on the handle label. */
 const dimLabel = (value: number) => `${Math.round(value * 100)}%`;
@@ -720,6 +574,8 @@ track(
   listen('tauri://drag-drop', async (payload) => {
     const files = (payload.payload as FileDropEvent).paths;
     fileHovering.value = false;
+    // A drop anywhere returns to the launcher and loads the new chart, so the
+    // wizard never keeps stale options from the previous chart on screen.
     stepIndex.value = 1;
     await loadChart(files[0]);
   }),
@@ -733,18 +589,44 @@ function resetAndGoChoose() {
   clearChartIllustration();
 }
 
+/* ============================================================================
+   Start screen — history.
+
+   The launcher is one centred carousel of previously opened charts plus the two
+   "open" actions. The carousel is a film strip: every slide is absolutely
+   positioned at the container's centre and shifted by its own distance from the
+   current index, so moving one step costs one class change and the browser
+   animates the rest. No measurements, no scroll listeners.
+
+   Everything here is read-only chrome around the two "open" actions, so each
+   accessor is defensive: a missing `localStorage` key or a corrupt stored blob
+   must degrade to a placeholder rather than break the landing surface.
+   ============================================================================ */
+
 type RecentChart = {
   path: string;
   name: string;
   level?: string;
   charter?: string;
+  /** Illustration path inside the chart, kept so a cover can be loaded without
+   *  re-parsing the whole chart on every launch. */
+  illustration?: string;
   at: number;
 };
 
 const RECENT_KEY = 'recentCharts';
-const RECENT_LIMIT = 5;
+/** The history doubles as the "all charts" sheet behind the expand button, so it
+ *  keeps far more entries than the carousel ever shows at once. */
+const RECENT_LIMIT = 40;
 
-const recentCharts = ref<RecentChart[]>(readRecent());
+const recentCharts = ref<RecentChart[]>([]);
+
+/** Cover images, keyed by chart path, as `asset://` URLs ready for `<img>`. */
+const covers = reactive(new Map<string, string>());
+const coverInflight = new Set<string>();
+
+/** Paths whose chart file (or folder) is gone; painted grey and not openable. */
+const lostCharts = reactive(new Set<string>());
 
 function readRecent(): RecentChart[] {
   try {
@@ -752,9 +634,17 @@ function readRecent(): RecentChart[] {
     if (!raw) return [];
     const parsed = JSON.parse(raw) as unknown;
     if (!Array.isArray(parsed)) return [];
-    return parsed.filter((x): x is RecentChart => !!x && typeof x.path === 'string' && typeof x.name === 'string').slice(0, RECENT_LIMIT);
+    return parsed.filter((x): x is RecentChart => !!x && typeof (x as RecentChart).path === 'string');
   } catch {
     return [];
+  }
+}
+
+function persistRecent() {
+  try {
+    localStorage.setItem(RECENT_KEY, JSON.stringify(recentCharts.value));
+  } catch (e) {
+    console.error('Failed to persist recent charts:', e);
   }
 }
 
@@ -764,28 +654,161 @@ function rememberChart(info: ChartInfo | undefined, path: string) {
     name: info?.name?.trim() || path.split(/[\\/]/).pop() || path,
     level: info?.level,
     charter: info?.charter,
+    illustration: info?.illustration,
     at: Date.now(),
   };
+  // De-duplicate by path so re-opening the same chart moves it to the top
+  // instead of filling the list with copies.
   const next = [entry, ...recentCharts.value.filter((x) => x.path !== path)].slice(0, RECENT_LIMIT);
   recentCharts.value = next;
+  persistRecent();
+  lostCharts.delete(path);
+  deckIndex.value = 0;
+  void ensureCover(entry);
+}
+
+function forgetChart(path: string) {
+  menuPath.value = null;
+  recentCharts.value = recentCharts.value.filter((x) => x.path !== path);
+  covers.delete(path);
+  lostCharts.delete(path);
+  persistRecent();
+  clampDeck();
+}
+
+/**
+ * Resolves a chart's illustration through the backend's cache and stores the
+ * resulting file URL. Failures are silent: a chart with no illustration is
+ * legitimate, and one that is gone is reported by `checkHistory`, not here.
+ */
+async function ensureCover(entry: RecentChart) {
+  if (!entry.illustration || covers.has(entry.path) || coverInflight.has(entry.path)) return;
+  coverInflight.add(entry.path);
   try {
-    localStorage.setItem(RECENT_KEY, JSON.stringify(next));
-  } catch (e) {
-    console.error('Failed to persist recent charts:', e);
+    const cached = await invoke<string>('load_chart_illustration', {
+      path: entry.path,
+      illustration: entry.illustration,
+    });
+    if (!disposed) covers.set(entry.path, convertFileSrc(cached));
+  } catch {
+    /* No illustration, or the path disappeared — `checkHistory` decides. */
+  } finally {
+    coverInflight.delete(entry.path);
   }
 }
 
-function loadRecent(path: string) {
-  return loadChart(path, true);
+/**
+ * The history outlives the files it points at, so every entry is probed once on
+ * mount. Missing ones stay listed (the user may be about to restore the file)
+ * but are greyed out and refuse to load.
+ */
+async function checkHistory() {
+  await Promise.all(
+    recentCharts.value.map(async (entry) => {
+      try {
+        if (!(await invoke<boolean>('chart_exists', { path: entry.path }))) lostCharts.add(entry.path);
+      } catch {
+        lostCharts.add(entry.path);
+      }
+    }),
+  );
+  warmDeck();
 }
 
-function clearRecent() {
-  recentCharts.value = [];
-  localStorage.removeItem(RECENT_KEY);
+/* ---------- Carousel ---------- */
+
+const deckIndex = ref(0);
+
+function clampDeck() {
+  const max = Math.max(0, recentCharts.value.length - 1);
+  if (deckIndex.value > max) deckIndex.value = max;
 }
 
+const canPrev = computed(() => deckIndex.value > 0);
+const canNext = computed(() => deckIndex.value < recentCharts.value.length - 1);
 
+/**
+ * Loads covers for the slides that can actually be seen. The history holds far
+ * more entries than the strip ever shows, and decoding forty illustrations on
+ * launch would be wasted work (and memory) — the expanded sheet warms the rest
+ * only when it is opened.
+ */
+function warmDeck() {
+  for (const index of [deckIndex.value - 1, deckIndex.value, deckIndex.value + 1]) {
+    const entry = recentCharts.value[index];
+    if (entry && !lostCharts.has(entry.path)) void ensureCover(entry);
+  }
+}
 
+function moveDeck(step: number) {
+  const next = deckIndex.value + step;
+  if (next < 0 || next >= recentCharts.value.length) return;
+  deckIndex.value = next;
+}
+
+watch(deckIndex, warmDeck);
+
+/** Clicking a side slide brings it to the middle; clicking the middle opens it. */
+function onSlideClick(index: number) {
+  if (index !== deckIndex.value) {
+    deckIndex.value = index;
+    return;
+  }
+  openRecent(recentCharts.value[index]);
+}
+
+function openRecent(entry: RecentChart | undefined) {
+  if (!entry) return;
+  if (lostCharts.has(entry.path)) {
+    toast(t('recent.lost'), 'error');
+    return;
+  }
+  void loadChart(entry.path);
+}
+
+/* ---------- Expanded history ---------- */
+
+const historyOpen = ref(false);
+const historyQuery = ref('');
+const historyInputRef = ref<HTMLInputElement>();
+/** Card whose delete affordance was revealed by a right-click. */
+const menuPath = ref<string | null>(null);
+
+const filteredHistory = computed(() => {
+  const q = historyQuery.value.trim().toLowerCase();
+  if (!q) return recentCharts.value;
+  return recentCharts.value.filter((entry) => [entry.name, entry.charter, entry.level].some((field) => field?.toLowerCase().includes(q)));
+});
+
+function openHistory() {
+  historyQuery.value = '';
+  menuPath.value = null;
+  historyOpen.value = true;
+  void nextTick(() => historyInputRef.value?.focus());
+  // The sheet shows every entry at once, so every cover is worth loading here.
+  for (const entry of recentCharts.value) if (!lostCharts.has(entry.path)) void ensureCover(entry);
+}
+
+function closeHistory() {
+  historyOpen.value = false;
+  menuPath.value = null;
+}
+
+function pickHistory(entry: RecentChart) {
+  if (lostCharts.has(entry.path)) {
+    toast(t('recent.lost'), 'error');
+    return;
+  }
+  closeHistory();
+  void loadChart(entry.path);
+}
+
+onMounted(async () => {
+  recentCharts.value = readRecent();
+  await checkHistory();
+});
+
+/** `WxH` → a compact "16:9"-style label; used on the render page. */
 function aspectText(width: string, height: string) {
   const w = parseFloat(width);
   const h = parseFloat(height);
@@ -796,92 +819,237 @@ function aspectText(width: string, height: string) {
 
 <template>
   <div class="render-container">
+    <!-- ==================================================================
+         Launcher.
 
-    <section v-if="!onStepPage" class="start-layer">
-      <div class="start-scroll">
-        <div class="start-inner">
+         A step page replaces this entirely rather than stacking over it, so the
+         launcher is unmounted while a step is active — `v-if`, not `v-show`.
+         ================================================================== -->
+    <section v-if="!onStepPage" class="start-layer" :inert="showShortcuts">
+      <div class="start-scroll" @click.self="menuPath = null">
+        <div class="choose-stage">
+          <!-- Expand: the whole history as a contact sheet, opened over this page. -->
+          <div class="stage-toolbar">
+            <mdui-tooltip :content="t('recent.expand')">
+              <mdui-button-icon class="stage-expand" @click="openHistory">
+                <mdui-icon-grid-view aria-hidden="true"></mdui-icon-grid-view>
+                <span class="md-sr-only">{{ t('recent.expand') }}</span>
+              </mdui-button-icon>
+            </mdui-tooltip>
+          </div>
 
-          <p class="start-description">{{ t('hero.tagline') }}</p>
+          <!-- Clicking the page itself withdraws the right-click affordance. -->
+          <div class="stage-main" @click.self="menuPath = null">
+            <!-- ---------- Carousel ----------
+                 Every slide is stacked at the centre and offset by its distance
+                 from `deckIndex`, so the strip slides without measuring anything.
+                 The two neighbours stay visible but sit back behind a 67% surface
+                 veil, which is what makes the centre one read as chosen. -->
+            <div v-if="recentCharts.length" class="deck" role="group" :aria-label="t('recent.title')">
+              <button class="deck-arrow is-prev" type="button" :disabled="!canPrev" :aria-label="t('recent.prev')" @click="moveDeck(-1)">
+                <mdui-icon-chevron-left aria-hidden="true"></mdui-icon-chevron-left>
+              </button>
 
-          <div class="chart-groups">
-
-            <section class="chart-group cell-open" :aria-label="t('cards.open')">
-              <h2 class="cell-title">{{ t('cards.open') }}</h2>
-              <p class="cell-sub">{{ t('cards.open-desc') }}</p>
-              <div class="open-row">
-                <button class="open-tile open-tile-primary" type="button" @click="chooseChart(false)">
-                  <span class="md3-icon-badge md3-icon-badge-primary open-tile-icon">
-                    <mdui-icon-folder-zip--outlined></mdui-icon-folder-zip--outlined>
-                  </span>
-                  <span class="open-tile-text">
-                    <span class="md3-title-medium">{{ t('choose.archive') }}</span>
-                    <span class="md3-caption">.zip · .pez</span>
-                  </span>
-                </button>
-                <button class="open-tile" type="button" @click="chooseChart(true)">
-                  <span class="md3-icon-badge open-tile-icon">
-                    <mdui-icon-folder--outlined></mdui-icon-folder--outlined>
-                  </span>
-                  <span class="open-tile-text">
-                    <span class="md3-title-medium">{{ t('choose.folder') }}</span>
-                    <span class="md3-caption">{{ t('choose.folder-desc') }}</span>
-                  </span>
-                </button>
-              </div>
-            </section>
-
-            <section class="chart-group cell-recent" :aria-label="t('recent.title')">
-              <div class="cell-head">
-                <h2 class="cell-title">{{ t('recent.title') }}</h2>
-                <mdui-button-icon v-if="recentCharts.length" :aria-label="t('recent.clear')" @click="clearRecent">
-                  <mdui-tooltip :content="t('recent.clear')">
-                    <mdui-icon-delete--outlined></mdui-icon-delete--outlined>
-                  </mdui-tooltip>
-                </mdui-button-icon>
-              </div>
-
-              <ul v-if="recentCharts.length" class="recent-list">
-                <li v-for="item in recentCharts" :key="item.path">
-                  <button class="recent-row" type="button" :disabled="parsingChart" @click="loadRecent(item.path)">
-                    <span class="md3-icon-badge recent-icon">
-                      <mdui-icon-description--outlined></mdui-icon-description--outlined>
+              <div class="deck-stage">
+                <button
+                  v-for="(item, i) in recentCharts"
+                  :key="item.path"
+                  type="button"
+                  class="slide"
+                  :class="{
+                    'is-active': i === deckIndex,
+                    'is-adjacent': Math.abs(i - deckIndex) === 1,
+                    'is-far': Math.abs(i - deckIndex) > 1,
+                    'is-lost': lostCharts.has(item.path),
+                  }"
+                  :style="{ '--i': i, '--active': deckIndex }"
+                  :aria-current="i === deckIndex ? 'true' : undefined"
+                  :aria-label="lostCharts.has(item.path) ? t('recent.lost') : item.name"
+                  :title="lostCharts.has(item.path) ? t('recent.lost') : t('recent.open')"
+                  @contextmenu.prevent="menuPath = item.path"
+                  @click="onSlideClick(i)">
+                  <span class="slide-cover">
+                    <img v-if="covers.get(item.path)" :src="covers.get(item.path)!" alt="" draggable="false" />
+                    <span v-else class="slide-cover-fallback">
+                      <mdui-icon-image class="slide-cover-icon" aria-hidden="true"></mdui-icon-image>
                     </span>
-                    <span class="recent-text">
-                      <span class="recent-name">{{ item.name }}</span>
-                      <span class="recent-meta">{{ [item.level, item.charter].filter(Boolean).join(' · ') || item.path }}</span>
-                    </span>
-                    <mdui-icon-arrow-forward class="recent-chevron"></mdui-icon-arrow-forward>
-                  </button>
-                </li>
-              </ul>
-
-              <div v-else class="recent-empty">
-                <mdui-icon-inbox--outlined class="recent-empty-icon"></mdui-icon-inbox--outlined>
-                <span class="md3-caption">{{ t('recent.empty') }}</span>
+                  </span>
+                  <span class="slide-caption">
+                    <span class="slide-name">{{ item.name }}</span>
+                    <span class="slide-meta">{{ [item.level, item.charter].filter(Boolean).join(' · ') }}</span>
+                  </span>
+                  <!-- Right-click affordance, same as the sheet's: a bare white glyph
+                       over the artwork, only on the card that was right-clicked. -->
+                  <mdui-button-icon v-if="menuPath === item.path" class="slide-delete" :title="t('recent.remove')" @click.stop="forgetChart(item.path)">
+                    <mdui-icon-delete--outlined aria-hidden="true"></mdui-icon-delete--outlined>
+                    <span class="md-sr-only">{{ t('recent.remove') }}</span>
+                  </mdui-button-icon>
+                </button>
               </div>
-            </section>
+
+              <button class="deck-arrow is-next" type="button" :disabled="!canNext" :aria-label="t('recent.next')" @click="moveDeck(1)">
+                <mdui-icon-chevron-right aria-hidden="true"></mdui-icon-chevron-right>
+              </button>
+            </div>
+
+            <!-- No history yet: the open actions are the only thing worth saying. -->
+            <div v-else class="deck-empty">
+              <mdui-icon-history--outlined class="deck-empty-icon" aria-hidden="true"></mdui-icon-history--outlined>
+              <p class="md3-body">{{ t('recent.empty') }}</p>
+            </div>
+
+            <!-- ---------- Open actions ----------
+                 One container, two halves: the pair reads as the page's single
+                 primary decision, and each half lifts under the pointer. -->
+            <div class="open-panel">
+              <button class="open-action" type="button" @click="chooseChart(false)">
+                <span class="open-action-icon">
+                  <mdui-icon-folder-zip--outlined aria-hidden="true"></mdui-icon-folder-zip--outlined>
+                </span>
+                <span class="open-action-text">
+                  <span class="open-action-title">{{ t('choose.archive') }}</span>
+                  <span class="open-action-sub">.zip · .pez</span>
+                </span>
+              </button>
+              <button class="open-action" type="button" @click="chooseChart(true)">
+                <span class="open-action-icon">
+                  <mdui-icon-folder--outlined aria-hidden="true"></mdui-icon-folder--outlined>
+                </span>
+                <span class="open-action-text">
+                  <span class="open-action-title">{{ t('choose.folder') }}</span>
+                  <span class="open-action-sub">{{ t('choose.folder-desc') }}</span>
+                </span>
+              </button>
+            </div>
           </div>
         </div>
       </div>
     </section>
 
+    <!-- ==================================================================
+         Expanded history.
+
+         Covers the whole content area (the app rail is outside this view and
+         stays put) with the contact-sheet treatment borrowed from Batch Render:
+         square tiles, no gutters, caption on the artwork. Click opens, right-click
+         reveals the delete affordance, Esc goes back.
+         ================================================================== -->
+    <Transition name="fade">
+      <section v-if="historyOpen" class="history-layer" role="dialog" aria-modal="true" :aria-label="t('recent.title')">
+        <div class="history-scroll" @click.self="menuPath = null">
+          <div v-if="!recentCharts.length" class="history-empty">
+            <mdui-icon-history--outlined class="history-empty-icon" aria-hidden="true"></mdui-icon-history--outlined>
+            <p class="md3-body">{{ t('recent.empty') }}</p>
+          </div>
+          <div v-else-if="!filteredHistory.length" class="history-empty">
+            <mdui-icon-search class="history-empty-icon" aria-hidden="true"></mdui-icon-search>
+            <p class="md3-body">{{ t('recent.no-match') }}</p>
+          </div>
+
+          <div v-else class="history-grid">
+            <article
+              v-for="item in filteredHistory"
+              :key="item.path"
+              class="history-card"
+              :class="{ 'is-lost': lostCharts.has(item.path) }"
+              role="button"
+              tabindex="0"
+              :aria-label="lostCharts.has(item.path) ? t('recent.lost') : item.name"
+              :aria-disabled="lostCharts.has(item.path) ? 'true' : undefined"
+              :title="lostCharts.has(item.path) ? t('recent.lost') : item.name"
+              @click="pickHistory(item)"
+              @contextmenu.prevent="menuPath = item.path"
+              @keydown.enter.prevent="pickHistory(item)"
+              @keydown.space.prevent="pickHistory(item)">
+              <div class="history-media">
+                <img v-if="covers.get(item.path)" class="history-image" :src="covers.get(item.path)!" alt="" draggable="false" loading="lazy" decoding="async" />
+                <mdui-icon-image v-else class="history-media-icon" aria-hidden="true"></mdui-icon-image>
+              </div>
+              <span class="history-veil"></span>
+
+              <mdui-button-icon v-if="menuPath === item.path" class="history-delete" :title="t('recent.remove')" @click.stop="forgetChart(item.path)">
+                <mdui-icon-delete--outlined aria-hidden="true"></mdui-icon-delete--outlined>
+                <span class="md-sr-only">{{ t('recent.remove') }}</span>
+              </mdui-button-icon>
+
+              <span class="history-caption">
+                <span class="history-name">{{ item.name }}</span>
+                <span class="history-meta">{{ item.level }}</span>
+              </span>
+            </article>
+          </div>
+        </div>
+
+        <!-- Footer, on the same baseline as Batch Render's: the sheet is a grid of
+             pictures, so the controls belong on the page edge below it rather than
+             in a bar competing with the first row of covers. -->
+        <footer class="history-foot">
+          <mdui-tooltip :content="t('close')">
+            <mdui-button-icon class="history-back" @click="closeHistory">
+              <mdui-icon-arrow-back aria-hidden="true"></mdui-icon-arrow-back>
+              <span class="md-sr-only">{{ t('close') }}</span>
+            </mdui-button-icon>
+          </mdui-tooltip>
+
+          <input
+            ref="historyInputRef"
+            v-model="historyQuery"
+            class="history-input"
+            type="text"
+            role="searchbox"
+            :placeholder="t('recent.search')"
+            :aria-label="t('recent.search')" />
+        </footer>
+      </section>
+    </Transition>
+
+    <!-- ==================================================================
+         Steps 1..3 — plain pages.
+
+         These used to be modal sheets stacked over the launcher. They are now
+         ordinary full-area pages: the launcher is unmounted while a step is
+         active, so there is no scrim, no depth sliver and no elevation to
+         maintain — each step owns the whole content area.
+         ================================================================== -->
     <Transition name="page">
-      <section v-if="onStepPage" :key="step" class="step-page" :class="'is-' + step" :inert="editingField !== null">
+      <section v-if="onStepPage" :key="step" class="step-page" :class="'is-' + step" :inert="previewRef?.isEditing || showShortcuts">
         <!-- ---------- Page app bar ---------- -->
         <header class="page-bar">
-          <mdui-button-icon :aria-label="t('prev-step')" @click="goBack">
-            <mdui-tooltip :content="t('prev-step')">
-              <mdui-icon-arrow-back></mdui-icon-arrow-back>
-            </mdui-tooltip>
-          </mdui-button-icon>
+          <mdui-tooltip :content="t('prev-step')">
+            <mdui-button-icon @click="goBack">
+              <mdui-icon-arrow-back aria-hidden="true"></mdui-icon-arrow-back>
+              <span class="md-sr-only">{{ t('prev-step') }}</span>
+            </mdui-button-icon>
+          </mdui-tooltip>
 
           <div class="page-heading">
-            <h1 class="page-title md3-title-large">{{ surfaceTitle }}</h1>
+            <h2 class="page-title md3-title-large">{{ surfaceTitle }}</h2>
+            <!-- MD3 has no stepper; the current step is a pill and the rest are dots. -->
+            <div class="step-dots">
+              <template v-for="(s, i) in steps" :key="s">
+                <span v-if="step === s" class="step-pill"></span>
+                <span v-else class="step-dot" :class="{ 'is-done': stepIndex > i + 1 }"></span>
+              </template>
+            </div>
           </div>
 
           <div class="page-actions">
+            <template v-if="step === 'options'">
+              <mdui-button variant="text" @click="playChart">
+                <mdui-icon-sports-esports slot="icon"></mdui-icon-sports-esports>
+                {{ t('play') }}
+              </mdui-button>
+              <mdui-button variant="text" @click="previewChart">
+                <mdui-icon-visibility slot="icon"></mdui-icon-visibility>
+                {{ t('preview') }}
+              </mdui-button>
+            </template>
             <mdui-button v-if="step === 'config'" variant="filled" @click="moveNext">
               {{ t('next-step') }}
+              <mdui-icon-arrow-forward slot="end-icon"></mdui-icon-arrow-forward>
+            </mdui-button>
+            <mdui-button v-else-if="step === 'options'" variant="filled" @click="moveNext">
+              {{ t('render') }}
               <mdui-icon-arrow-forward slot="end-icon"></mdui-icon-arrow-forward>
             </mdui-button>
           </div>
@@ -889,9 +1057,10 @@ function aspectText(width: string, height: string) {
 
         <mdui-divider></mdui-divider>
 
+        <!-- ---------- Page body ---------- -->
         <div class="page-body">
-
-          <div v-show="step === 'config'" class="config-body" ref="flipCardRef">
+          <!-- Step 1: configure the parsed chart -->
+          <div v-if="step === 'config'" class="config-body" ref="flipCardRef">
             <form v-if="chartInfo" ref="form" class="config-form" @submit.prevent>
               <div class="config-controls">
                 <div class="field-group">
@@ -904,99 +1073,31 @@ function aspectText(width: string, height: string) {
                 </div>
                 <div class="field-group">
                   <span class="field-label">{{ t('dim') }} — {{ Math.round(chartInfo.backgroundDim * 100) }}%</span>
-                  <MdSlider v-model="chartInfo.backgroundDim" :min="0" :max="1" :step="0.01" :labelFormatter="dimLabel" />
+                  <MdSlider v-model="chartInfo.backgroundDim" :min="0" :max="1" :step="0.01" :labelFormatter="dimLabel" :label="t('dim')" />
                 </div>
                 <div class="field-group field-toggle">
                   <span class="field-label">{{ t('hold_cover') }}</span>
-                  <MdSwitch v-model="chartInfo.HoldPartialCover" />
+                  <MdSwitch v-model="chartInfo.HoldPartialCover" :label="t('hold_cover')" />
                 </div>
               </div>
               <div class="loading-preview-area">
-                <div class="loading-preview" :style="{ aspectRatio: 1280 / previewHeight, '--preview-aspect': 1280 / previewHeight }">
-                  <svg ref="previewSvg" :viewBox="`0 0 1280 ${previewHeight}`" :aria-label="t('loading-preview')">
-                    <defs>
-                      <filter id="loading-background" x="-50%" y="-50%" width="200%" height="200%" color-interpolation-filters="sRGB">
-                        <feGaussianBlur stdDeviation="50" />
-                        <feComponentTransfer>
-                          <feFuncR type="linear" :slope="previewBrightness" />
-                          <feFuncG type="linear" :slope="previewBrightness" />
-                          <feFuncB type="linear" :slope="previewBrightness" />
-                        </feComponentTransfer>
-                      </filter>
-                      <clipPath id="loading-illustration">
-                        <polygon
-                          :points="`646.69,${previewHeight * (0.5 - 1 / 17) - 170.24} 1208.84,${previewHeight * (0.5 - 1 / 17) - 170.24} 1119.7,${previewHeight * (0.5 - 1 / 17) + 170.24} 557.55,${previewHeight * (0.5 - 1 / 17) + 170.24}`" />
-                      </clipPath>
-                    </defs>
-                    <rect width="1280" :height="previewHeight" fill="black" />
-                    <image
-                      v-if="chartIllustration"
-                      :href="chartIllustration"
-                      x="-80"
-                      y="-80"
-                      width="1440"
-                      :height="previewHeight + 160"
-                      preserveAspectRatio="xMidYMid slice"
-                      filter="url(#loading-background)" />
-                    <image
-                      v-if="chartIllustration"
-                      :href="chartIllustration"
-                      x="557.55"
-                      :y="previewHeight * (0.5 - 1 / 17) - 170.24"
-                      width="651.29"
-                      height="340.48"
-                      preserveAspectRatio="xMidYMid slice"
-                      clip-path="url(#loading-illustration)" />
-                    <polygon
-                      :points="`108.31,${previewCardY} 574.72,${previewCardY} 549.61,${previewCardY + 95.91} 83.2,${previewCardY + 95.91}`"
-                      fill="black"
-                      fill-opacity="0.6" />
-                    <polygon :points="`466.19,${previewCardY - 3.84} 561.91,${previewCardY - 3.84} 534.79,${previewCardY + 99.75} 439.07,${previewCardY + 99.75}`" fill="white" />
-                    <text x="163.78" :y="previewCardY + 95.91 * 1.32 + 12" class="preview-credit-label">Chart</text>
-                    <text x="143.94" :y="previewCardY + 95.91 * 1.32 + 68.52" class="preview-credit-label">Illustration</text>
-                    <g
-                      v-for="field in previewFields"
-                      :key="field.id"
-                      class="preview-field"
-                      :class="{ 'is-dark': field.dark, 'is-editing': editingField === field.key }"
-                      :data-preview-key="field.key"
-                      role="button"
-                      tabindex="0"
-                      :aria-label="`${t(field.label)}: ${chartInfo[field.key] || (field.key === 'tip' ? t('tip-placeholder') : '')}`"
-                      @click="editPreview(field.key, $event.currentTarget as SVGGraphicsElement)"
-                      @keydown.enter.prevent.stop="editPreview(field.key, $event.currentTarget as SVGGraphicsElement)"
-                      @keydown.space.prevent.stop="editPreview(field.key, $event.currentTarget as SVGGraphicsElement)">
-                      <title>{{ t(field.label) }}{{ field.key === 'tip' ? ' · ' + t('tip-placeholder') : '' }}</title>
-                      <rect
-                        v-if="previewBounds[field.id]"
-                        :x="previewBounds[field.id].x"
-                        :y="previewBounds[field.id].y"
-                        :width="previewBounds[field.id].width"
-                        :height="previewBounds[field.id].height"
-                        :stroke-width="field.id === 'name' ? 3 : 1" />
-                      <text
-                        :data-preview-text="field.id"
-                        :x="field.x"
-                        :y="field.y"
-                        :font-size="previewBounds[field.id]?.size ?? field.size"
-                        :text-anchor="field.anchor ?? 'start'"
-                        dominant-baseline="middle">
-                        {{ field.text || t(field.label) }}
-                      </text>
-                    </g>
-                    <text x="1193.6" :y="previewHeight * 0.9325" text-anchor="end" font-size="22" fill="white">Loading...</text>
-                  </svg>
-                  <mdui-circular-progress v-if="illustrationLoading" class="illustration-spinner"></mdui-circular-progress>
-                </div>
+                <ChartLoadingPreview
+                  ref="previewRef"
+                  :chart-info="chartInfo"
+                  :cover-url="renderCover ? convertFileSrc(renderCover) : null"
+                  :aspect="tryParseAspect()"
+                  :loading="illustrationLoading" />
               </div>
             </form>
           </div>
 
-          <div v-show="step === 'options'" class="options-body">
-            <ConfigView ref="configView" floating-actions :init-aspect-ratio="tryParseAspect()" />
+          <!-- Step 2: render options -->
+          <div v-else-if="step === 'options'" class="options-body">
+            <ConfigView ref="configView" :init-aspect-ratio="tryParseAspect()" />
           </div>
 
-          <div v-if="chartInfo" v-show="step === 'render'" class="render-body">
+          <!-- Step 3: render summary -->
+          <div v-else-if="step === 'render' && chartInfo" class="render-body">
             <div class="render-hero">
               <div class="render-cover">
                 <img v-if="renderCover" :src="convertFileSrc(renderCover)" class="cover-img" alt="" />
@@ -1033,6 +1134,7 @@ function aspectText(width: string, height: string) {
               </div>
             </div>
 
+            <!-- `<mdui-linear-progress>` runs 0–1, while `renderProgress` is a percentage. -->
             <div v-if="renderProgress !== undefined" class="render-progress">
               <mdui-linear-progress :value="renderProgress / 100"></mdui-linear-progress>
               <p class="progress-text md3-caption">{{ renderMsg }}</p>
@@ -1053,60 +1155,9 @@ function aspectText(width: string, height: string) {
       </section>
     </Transition>
 
-    <Transition name="fade">
-      <div v-if="actionsOpen" class="action-scrim" @click="actionsOpen = false"></div>
-    </Transition>
-    <div v-if="(step === 'config' || step === 'options') && chartInfo" class="floating-actions">
-      <Transition name="fab-menu">
-        <div v-if="actionsOpen" id="chart-actions" class="fab-menu" role="group" :aria-label="t('actions')">
-          <mdui-button variant="tonal" class="fab-action" :disabled="actionBusy" @click="runAction('play')">
-            <mdui-icon-sports-esports slot="icon"></mdui-icon-sports-esports>
-            {{ t('play') }}
-          </mdui-button>
-          <mdui-button variant="tonal" class="fab-action" :disabled="actionBusy" @click="runAction('preview')">
-            <mdui-icon-visibility slot="icon"></mdui-icon-visibility>
-            {{ t('preview') }}
-          </mdui-button>
-          <mdui-button variant="filled" class="fab-action" :disabled="actionBusy" @click="runAction('render')">
-            <mdui-icon-videocam slot="icon"></mdui-icon-videocam>
-            {{ t('render') }}
-          </mdui-button>
-        </div>
-      </Transition>
-      <mdui-fab
-        variant="primary"
-        :loading="actionBusy"
-        :disabled="actionBusy"
-        :aria-label="t('actions')"
-        :aria-expanded="actionsOpen"
-        aria-controls="chart-actions"
-        @click="actionsOpen = !actionsOpen">
-        <span slot="icon" class="fab-icon" role="img" :aria-label="t('actions')">
-          <mdui-icon-close v-if="actionsOpen"></mdui-icon-close>
-          <mdui-icon-play-arrow v-else></mdui-icon-play-arrow>
-        </span>
-      </mdui-fab>
-    </div>
-
-    <!-- Deliberately not an `<mdui-dialog>`: this is a transient hover affordance,
-         and a modal would trap focus and animate on every drag event. -->
-    <Teleport to="body">
-      <div v-if="editingField" class="preview-edit-layer" :class="{ 'is-focused': editorFocused }" role="dialog" aria-modal="true" :aria-label="t(previewLabels[editingField])">
-        <div class="preview-edit-backdrop" @click="finishPreviewEdit(true)"></div>
-        <div ref="previewEditor" class="preview-editor" :class="{ 'is-dark': editingField === 'level' }">
-          <label for="loading-preview-input" class="preview-editor-label">{{ t(previewLabels[editingField]) }}</label>
-          <input
-            id="loading-preview-input"
-            ref="previewInput"
-            v-model="editorValue"
-            :required="editorRequired"
-            :aria-label="t(previewLabels[editingField])"
-            :placeholder="editingField === 'tip' ? t('tip-placeholder') : ''"
-            autocomplete="off" />
-          <span class="preview-editor-hint">{{ t('edit-hint') }}</span>
-        </div>
-      </div>
-    </Teleport>
+    <!-- ==================================================================
+         Transient layers — drag affordance, parse spinner, shortcut help.
+         ================================================================== -->
 
     <Transition name="fade">
       <div v-if="fileHovering" class="overlay">
@@ -1119,20 +1170,22 @@ function aspectText(width: string, height: string) {
 
     <Transition name="fade">
       <div v-if="parsingChart" class="overlay">
-        <div class="overlay-card parse-card">
+        <div class="overlay-card parse-card" role="status">
           <mdui-circular-progress class="parse-spinner"></mdui-circular-progress>
           <span>{{ t('parsing') }}</span>
         </div>
       </div>
     </Transition>
 
+    <!-- Shortcut reference. Its own floating layer, so it stacks above the wizard. -->
     <Transition name="fade">
-      <div v-if="showShortcuts" class="overlay" @click.self="showShortcuts = false">
+      <div v-if="showShortcuts" class="overlay" role="dialog" aria-modal="true" aria-labelledby="shortcut-title" v-focus-trap="showShortcuts" @click.self="showShortcuts = false">
         <div class="overlay-card shortcut-card">
           <div class="shortcut-head">
-            <h3 class="md3-title-large">{{ t('shortcuts.title') }}</h3>
-            <mdui-button-icon :aria-label="t('close')" @click="showShortcuts = false">
-              <mdui-icon-close></mdui-icon-close>
+            <h3 id="shortcut-title" class="md3-title-large">{{ t('shortcuts.title') }}</h3>
+            <mdui-button-icon @click="showShortcuts = false">
+              <mdui-icon-close aria-hidden="true"></mdui-icon-close>
+              <span class="md-sr-only">{{ t('shortcuts.close') }}</span>
             </mdui-button-icon>
           </div>
           <ul class="shortcut-list">
@@ -1188,14 +1241,33 @@ function aspectText(width: string, height: string) {
    ============================================================ */
 
 .render-container {
+  /* Same corner settings as Batch Render (`.batch-layout`): this screen is a wall
+     of pictures, so pills become soft rectangles and surfaces lose the stock
+     extra-large sweep. Overriding the tokens here reaches every surface in the
+     view — launcher, carousel, step pages and the history sheet — and into mdui's
+     shadow roots, which read the same custom properties. */
+  --mdui-shape-corner-extra-small: 2px;
+  --mdui-shape-corner-small: 4px;
+  --mdui-shape-corner-medium: 6px;
+  --mdui-shape-corner-large: 8px;
+  --mdui-shape-corner-extra-large: 10px;
+  --mdui-shape-corner-full: 8px;
+
   position: relative;
   display: flex;
   flex-direction: column;
-  height: 100%;
+  height: 100vh;
   width: 100%;
   overflow: hidden;
 }
 
+/* ============================================================
+   Layer 0 — Start screen
+
+   One centred column: the history carousel, then the two open actions. The
+   expand button sits in the top-right corner, on the page rather than in a bar,
+   so nothing competes with the carousel for the top edge.
+   ============================================================ */
 .start-layer {
   position: absolute;
   inset: 0;
@@ -1205,205 +1277,580 @@ function aspectText(width: string, height: string) {
 .start-scroll {
   height: 100%;
   overflow-y: auto;
-  overscroll-behavior-y: contain;
+  scroll-behavior: smooth;
 }
 
-.start-inner {
+.choose-stage {
   display: flex;
   flex-direction: column;
-  gap: var(--app-section-gap, 24px);
-  padding: var(--app-page-padding, 16px) var(--app-page-padding, 16px) 24px;
-  max-width: var(--app-content-max-width, 840px);
-  margin: 0 auto;
   min-height: 100%;
-  width: 100%;
+  padding: 8px 8px 32px;
 }
 
-.start-description {
-  margin: 0;
-  font-size: var(--mdui-typescale-body-large-size);
-  line-height: var(--mdui-typescale-body-large-line-height);
-  color: rgb(var(--mdui-color-on-surface-variant));
+.stage-toolbar {
+  display: flex;
+  justify-content: flex-end;
+  flex-shrink: 0;
 }
 
-.chart-groups {
-  display: grid;
-  grid-template-columns: 1fr;
-  align-items: stretch;
-  gap: var(--app-section-gap, 24px);
-  min-height: 0;
-}
-
-.cell-open {
-  grid-column: span 1;
-}
-
-.chart-group {
+/* `justify-content: center` with `min-height: 100%` above keeps the pair centred
+   in whatever height the window has, and lets them scroll from the top once the
+   window is too short — a fixed centring would cut the label off. */
+.stage-main {
+  flex: 1;
   display: flex;
   flex-direction: column;
-  gap: 12px;
-  padding: var(--app-card-padding, 16px);
-  background-color: rgb(var(--mdui-color-surface-container-low));
-  border-radius: var(--mdui-shape-corner-medium);
+  align-items: center;
+  justify-content: center;
+  gap: 20px;
+  padding: 0 24px;
   min-width: 0;
 }
 
-.cell-head {
+/* ---------- Carousel ----------
+   A film strip: every slide is pinned to the stage's centre and shifted left or
+   right by its distance from the current index. The neighbours are *much*
+   smaller than the card in the middle — small cover-only tiles peeking in from
+   each side, which is what keeps the strip compact. The arithmetic is pure CSS
+   (`--i` and `--active` are bound per slide), so stepping through the history
+   re-renders one class and the browser animates the rest — no measuring, no
+   scroll synchronisation. */
+.deck {
+  --w: 320px;
+  /* How much smaller a neighbour is. The centre card keeps scale 1; this is the
+     number that decides how "compact" the strip looks. */
+  --side-scale: 0.72;
+  /* The centre card runs *over* its neighbours instead of standing beside them:
+     it covers this share of each side tile, so the three cards interlock. */
+  --side-overlap: 0.3;
+  /* Centre-to-centre distance: half of each card's *scaled* width, minus the
+     overlap the centre card takes out of the neighbour. */
+  --step: calc(var(--w) / 2 + (var(--w) * var(--side-scale)) / 2 - var(--w) * var(--side-scale) * var(--side-overlap));
+
+  position: relative;
+  /* Only as wide as the strip plus the arrows: a full-width deck would leave the
+     arrows floating far out in the page, detached from the tiles they step between. */
+  width: 100%;
+  max-width: calc(2 * var(--step) + var(--w) * var(--side-scale) + 136px);
+  margin-inline: auto;
+}
+
+.deck-stage {
+  position: relative;
+  width: 100%;
+  height: 292px;
+  /* The neighbours are clipped by the stage edges — that crop is what tells the
+     user the strip continues — and the far slides are stacked off to the side
+     where they would otherwise widen the page. */
+  overflow: hidden;
+}
+
+/* Floating over the strip's ends rather than sitting in the flow: the arrows
+   belong to the carousel, and reserving a column for them would pull the cards
+   off-centre in a wide window. */
+.deck-arrow {
+  position: absolute;
+  top: 50%;
+  z-index: 3;
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-
-.cell-title {
-  margin: 0;
-  font-size: var(--mdui-typescale-title-medium-size);
-  font-weight: var(--mdui-typescale-title-medium-weight);
-  line-height: var(--mdui-typescale-title-medium-line-height);
+  justify-content: center;
+  width: 48px;
+  height: 48px;
+  padding: 0;
+  border: none;
+  border-radius: var(--mdui-shape-corner-full);
+  background-color: rgba(var(--mdui-color-surface-container-highest), 0.92);
+  box-shadow: var(--mdui-elevation-level1);
   color: rgb(var(--mdui-color-on-surface));
+  font-size: 1.5rem;
+  cursor: pointer;
+  transform: translateY(-50%);
+  transition-property: transform, box-shadow, opacity;
+  transition-duration: var(--app-motion-duration-bouncy), var(--app-motion-duration-effects-default), var(--app-motion-duration-effects-fast);
+  transition-timing-function:
+    var(--app-motion-spring-bouncy, var(--mdui-motion-easing-emphasized-decelerate)), var(--app-motion-spring-effects-default, var(--mdui-motion-easing-standard)),
+    var(--app-motion-spring-effects-fast, var(--mdui-motion-easing-standard));
 }
 
-.cell-sub {
-  margin: 0;
-  font-size: var(--mdui-typescale-body-medium-size);
-  line-height: var(--mdui-typescale-body-medium-line-height);
+.deck-arrow.is-prev {
+  inset-inline-start: 12px;
+}
+
+.deck-arrow.is-next {
+  inset-inline-end: 12px;
+}
+
+.deck-arrow:hover {
+  transform: translateY(-50%) scale(1.06);
+  box-shadow: var(--mdui-elevation-level2);
+}
+
+.deck-arrow:active {
+  transform: translateY(-50%) scale(0.94);
+}
+
+.deck-arrow:focus-visible {
+  outline: 2px solid rgb(var(--mdui-color-primary));
+  outline-offset: 2px;
+}
+
+.deck-arrow[disabled] {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.slide {
+  @include st.interactive;
+
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: var(--w);
+  padding: 0;
+  border: none;
+  border-radius: var(--mdui-shape-corner-extra-large);
+  background-color: rgb(var(--mdui-color-surface-container-low));
+  color: inherit;
+  font: inherit;
+  text-align: start;
+  overflow: hidden;
+  z-index: 1;
+
+  transform: translate(-50%, -50%) translateY(var(--slide-lift, 0px)) translateX(calc((var(--i) - var(--active)) * var(--step))) scale(var(--side-scale));
+
+  /* Position and size are spatial and may overshoot; the fade is an effect and
+     must not. Two categories, two clocks — hence the explicit per-property
+     transitions instead of one shared `transition`. */
+  transition-property: transform, opacity, box-shadow;
+  transition-duration: var(--app-motion-duration-spatial-default), var(--app-motion-duration-effects-fast), var(--app-motion-duration-effects-default);
+  transition-timing-function:
+    var(--app-motion-spring-spatial-default, var(--mdui-motion-easing-emphasized-decelerate)), var(--app-motion-spring-effects-fast, var(--mdui-motion-easing-standard)),
+    var(--app-motion-spring-effects-default, var(--mdui-motion-easing-standard));
+}
+
+.slide.is-active {
+  z-index: 2;
+  opacity: 1;
+  box-shadow: var(--mdui-elevation-level2);
+  transform: translate(-50%, -50%) translateX(calc((var(--i) - var(--active)) * var(--step))) scale(1);
+}
+
+/* The neighbours are pushed back by opacity rather than a veil: at this size
+   they are cover-only tiles, and dimming the whole tile is what makes the centre
+   one read as the chosen card. They also ride high by half the caption row: the
+   centre card's caption sits *under* its artwork, so aligning the tile centres
+   would leave the neighbours looking sagged against the artwork itself. */
+.slide.is-adjacent {
+  --slide-lift: -1.875rem;
+  opacity: 0.5;
+}
+
+/* Slides beyond the two neighbours are parked off-stage; `visibility` rather
+   than `display` keeps the transition that brings them back. */
+.slide.is-far {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.slide.is-lost .slide-cover {
+  filter: grayscale(1) brightness(0.72);
+}
+
+.slide-cover {
+  display: block;
+  aspect-ratio: 16 / 10;
+  background-color: rgb(var(--mdui-color-surface-container-high));
+}
+
+.slide-cover img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  -webkit-user-drag: none;
+}
+
+.slide-cover-fallback {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 100%;
+}
+
+.slide-cover-icon {
+  font-size: 2.25rem;
+  color: rgba(var(--mdui-color-on-surface-variant), 0.55);
+}
+
+.slide-caption {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 12px 16px 14px;
+  /* Collapses on the neighbours: a scaled-down name would be unreadable, and the
+     tile reads better as pure artwork. Animating `max-height` rather than
+     switching display keeps the card from jumping when it becomes the centre
+     one — the card is centred by a translate, so it grows outwards evenly. */
+  max-height: 4rem;
+  overflow: hidden;
+  transition-property: max-height, padding, opacity;
+  transition-duration: var(--app-motion-duration-spatial-default), var(--app-motion-duration-spatial-default), var(--app-motion-duration-effects-fast);
+  transition-timing-function:
+    var(--app-motion-spring-spatial-default, var(--mdui-motion-easing-emphasized-decelerate)),
+    var(--app-motion-spring-spatial-default, var(--mdui-motion-easing-emphasized-decelerate)), var(--app-motion-spring-effects-fast, var(--mdui-motion-easing-standard));
+}
+
+.slide:not(.is-active) .slide-caption {
+  max-height: 0;
+  padding-block: 0;
+  opacity: 0;
+}
+
+.slide-name {
+  font-size: var(--mdui-typescale-title-small-size);
+  font-weight: var(--mdui-typescale-title-small-weight);
+  line-height: 1.25;
+  color: rgb(var(--mdui-color-on-surface));
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.slide-meta {
+  min-height: 1em;
+  font-size: var(--mdui-typescale-label-small-size);
+  line-height: 1.3;
   color: rgb(var(--mdui-color-on-surface-variant));
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
-.open-row {
-  display: grid;
-  grid-template-columns: 1fr;
+/* ---------- Empty history ---------- */
+.deck-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
   gap: 12px;
+  min-height: 220px;
+  text-align: center;
 }
 
-.open-tile {
+.deck-empty-icon {
+  font-size: 2.5rem;
+  color: rgb(var(--mdui-color-outline));
+}
+
+/* ---------- Open actions ----------
+   One container, two halves. The pair is the page's single decision, so it is
+   drawn as one surface with a shared frame rather than two loose buttons; each
+   half lifts under the pointer. */
+.open-panel {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  width: 100%;
+  max-width: 560px;
+  padding: 10px;
+  border-radius: var(--mdui-shape-corner-extra-large);
+  background-color: rgb(var(--mdui-color-surface-container-low));
+}
+
+.open-action {
   @include st.interactive;
 
   display: flex;
   align-items: center;
   gap: 12px;
-  padding: 12px;
-
-  min-height: 72px;
-  min-width: 0;
+  padding: 12px 16px;
+  min-height: 60px;
   border: none;
-  border-radius: var(--mdui-shape-corner-medium);
-  background-color: rgb(var(--mdui-color-surface-container));
+  border-radius: var(--mdui-shape-corner-large);
+  background-color: rgb(var(--mdui-color-surface-container-high));
   color: inherit;
   font: inherit;
   text-align: start;
 
-  /* Per-property timing rather than one shared transition: `transform` carries
-     the press/release bounce so it runs on the bouncy spring, while the hover
-     lift's shadow settles on the calmer spatial one. A single transition would
-     have forced both onto the same curve, and the bouncier of the two would win
-     on `transform` alone — flattening the press feedback. */
-  transform: scale(1);
+  transform: translateY(0);
   transition-property: transform, box-shadow;
   transition-duration: var(--app-motion-duration-bouncy), var(--app-motion-duration-spatial-default);
   transition-timing-function:
     var(--app-motion-spring-bouncy, var(--mdui-motion-easing-emphasized-decelerate)), var(--app-motion-spring-spatial-default, var(--mdui-motion-easing-emphasized-decelerate));
 }
 
-.open-tile-primary {
-  background-color: rgb(var(--mdui-color-primary-container));
-  color: rgb(var(--mdui-color-on-primary-container));
+/* The lift is the asked-for affordance: the pointer rests on one button and that
+   one button alone rises. */
+.open-action:hover {
+  transform: translateY(-3px);
+  box-shadow: var(--mdui-elevation-level2);
 }
 
-.open-tile-icon {
-  width: 40px;
-  height: 40px;
-  font-size: 24px;
+.open-action:active {
+  transform: translateY(-1px) scale(0.985);
+  transition-duration: var(--mdui-motion-duration-short3), var(--app-motion-duration-effects-fast);
+  transition-timing-function: var(--mdui-motion-easing-standard-accelerate), var(--mdui-motion-easing-standard);
 }
 
-.open-tile-text {
+.open-action-icon {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: 2.5rem;
+  height: 2.5rem;
+  border-radius: var(--mdui-shape-corner-full);
+  background-color: rgb(var(--mdui-color-secondary-container));
+  color: rgb(var(--mdui-color-on-secondary-container));
+  font-size: 1.25rem;
+}
+
+.open-action-text {
   display: flex;
   flex-direction: column;
   gap: 2px;
   min-width: 0;
 }
 
-.recent-list {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  min-height: 0;
-}
-
-.recent-row {
-  @include st.interactive;
-
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  width: 100%;
-
-  min-height: 72px;
-  padding: 8px 0;
-  border: none;
-  border-radius: var(--mdui-shape-corner-medium);
-  background-color: transparent;
-  color: inherit;
-  font: inherit;
-  text-align: start;
-}
-
-.recent-icon {
-  width: 40px;
-  height: 40px;
-  font-size: 24px;
-}
-
-.recent-text {
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-  flex: 1;
-}
-
-.recent-name {
-  font-size: var(--mdui-typescale-body-large-size);
-  line-height: var(--mdui-typescale-body-large-line-height);
+.open-action-title {
+  font-size: var(--mdui-typescale-title-small-size);
+  font-weight: var(--mdui-typescale-title-small-weight);
+  line-height: 1.3;
   color: rgb(var(--mdui-color-on-surface));
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
-.recent-meta {
-  font-size: var(--mdui-typescale-body-small-size);
-  line-height: var(--mdui-typescale-body-small-line-height);
+.open-action-sub {
+  font-size: var(--mdui-typescale-label-small-size);
+  line-height: 1.3;
   color: rgb(var(--mdui-color-on-surface-variant));
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.recent-chevron {
-  flex-shrink: 0;
-  font-size: 24px;
-  color: rgb(var(--mdui-color-outline));
+/* ============================================================
+   Expanded history — contact sheet
+
+   Covers the whole content area (the app rail lives outside this view and
+   stays put). Square tiles, no gutters: the picture edge is the separation,
+   which is what makes a wall of covers read as one sheet.
+   ============================================================ */
+.history-layer {
+  position: absolute;
+  inset: 0;
+  z-index: 30;
+  display: flex;
+  flex-direction: column;
+  /* The same page margin Batch Render gives its sheet, so the two grids line up
+     when the user steps between them. */
+  height: 100%;
+  padding: 20px;
+  box-sizing: border-box;
+  background-color: rgb(var(--mdui-color-surface));
 }
 
-.recent-empty {
+.history-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+}
+
+/* Controls sit under the sheet, on the page itself — Batch Render's footer, moved
+   into this view: an outlined field rather than a filled one, because the wall of
+   covers is already the loud thing here. */
+.history-foot {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-shrink: 0;
+  padding: 8px 0 0;
+  height: 44px;
+  box-sizing: content-box;
+}
+
+/* Leaving the sheet is a step back, not a way to clear the query, so the back
+   button stands outside the field at its leading edge. */
+.history-back {
+  flex-shrink: 0;
+}
+
+.history-input {
+  flex: 1 1 auto;
+  min-width: 120px;
+  height: 100%;
+  padding: 0 12px;
+  border: 1px solid rgb(var(--mdui-color-outline-variant));
+  border-radius: var(--mdui-shape-corner-full);
+  background-color: transparent;
+  color: rgb(var(--mdui-color-on-surface));
+  font-family: inherit;
+  font-size: var(--mdui-typescale-body-medium-size);
+  transition-property: border-color;
+  transition-duration: var(--mdui-motion-duration-short4);
+  transition-timing-function: var(--mdui-motion-easing-standard);
+}
+
+.history-input:focus-visible {
+  outline: 2px solid rgb(var(--mdui-color-primary));
+  outline-offset: 2px;
+  border-color: rgb(var(--mdui-color-primary));
+}
+
+.history-input::placeholder {
+  color: rgb(var(--mdui-color-on-surface-variant));
+}
+
+.history-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(160px, 1fr));
+  gap: 2px;
+}
+
+.history-empty {
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 10px;
-  flex: 1;
-  min-height: 96px;
+  gap: 16px;
+  min-height: 60vh;
   text-align: center;
 }
 
-.recent-empty-icon {
-  font-size: 32px;
+.history-empty-icon {
+  font-size: 4rem;
   color: rgb(var(--mdui-color-outline));
 }
 
+.history-card {
+  position: relative;
+  aspect-ratio: 1;
+  overflow: hidden;
+  background-color: rgb(var(--mdui-color-surface-container-high));
+  cursor: pointer;
+  user-select: none;
+  contain: layout paint style;
+}
+
+.history-card:focus-visible {
+  outline: 2px solid rgb(var(--mdui-color-primary));
+  outline-offset: -2px;
+}
+
+/* Lost charts stay in the list — the file may be coming back — but they are
+   visibly dead and refuse to open. */
+.history-card.is-lost {
+  cursor: not-allowed;
+}
+
+.history-card.is-lost .history-media {
+  filter: grayscale(1) brightness(0.7);
+}
+
+.history-media {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  @include mo.bouncy(transform);
+}
+
+.history-card:hover .history-media {
+  transform: scale(1.04);
+}
+
+.history-image {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  /* Off, so the picture can never become the target of a native image drag. */
+  pointer-events: none;
+  -webkit-user-drag: none;
+}
+
+.history-media-icon {
+  font-size: 2rem;
+  color: rgba(var(--mdui-color-on-surface-variant), 0.55);
+}
+
+.history-veil {
+  position: absolute;
+  inset: auto 0 0;
+  height: 56%;
+  pointer-events: none;
+  background: linear-gradient(to top, rgba(0, 0, 0, 0.74), rgba(0, 0, 0, 0.34) 46%, transparent);
+}
+
+.history-caption {
+  position: absolute;
+  inset: auto 0 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding: 8px 10px;
+  pointer-events: none;
+  color: #fff;
+}
+
+.history-name {
+  font-size: var(--mdui-typescale-title-small-size);
+  font-weight: 500;
+  line-height: 1.25;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.history-meta {
+  font-size: var(--mdui-typescale-label-small-size);
+  color: rgba(255, 255, 255, 0.72);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Right-click affordance: a bare white glyph over the artwork, fading in rather
+   than popping. */
+.slide-delete {
+  position: absolute;
+  top: 0;
+  inset-inline-end: 0;
+  z-index: 3;
+  --mdui-color-on-surface-variant: 255, 255, 255;
+  filter: drop-shadow(0 1px 3px rgba(0, 0, 0, 0.8));
+  animation: history-delete-in var(--app-motion-duration-effects-fast) var(--mdui-motion-easing-standard);
+}
+
+.history-delete {
+  position: absolute;
+  top: 0;
+  inset-inline-end: 0;
+  --mdui-color-on-surface-variant: 255, 255, 255;
+  filter: drop-shadow(0 1px 3px rgba(0, 0, 0, 0.8));
+  animation: history-delete-in var(--app-motion-duration-effects-fast) var(--mdui-motion-easing-standard);
+}
+
+@keyframes history-delete-in {
+  from {
+    opacity: 0;
+    transform: scale(0.82);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+/* ============================================================
+   Step pages
+
+   Plain full-area pages, not modal sheets: no scrim, no elevation, no depth
+   sliver. The page owns the whole content area beside the app rail.
+   ============================================================ */
 .step-page {
   position: absolute;
   inset: 0;
@@ -1413,6 +1860,7 @@ function aspectText(width: string, height: string) {
   background-color: rgb(var(--mdui-color-surface));
 }
 
+/* ---------- Page app bar ---------- */
 .page-bar {
   display: flex;
   align-items: center;
@@ -1421,9 +1869,6 @@ function aspectText(width: string, height: string) {
   height: 64px;
   padding: 0 16px 0 8px;
   background-color: rgb(var(--mdui-color-surface));
-  width: 100%;
-  max-width: var(--app-content-max-width, 840px);
-  margin-inline: auto;
 }
 
 .page-heading {
@@ -1449,12 +1894,43 @@ function aspectText(width: string, height: string) {
   flex-shrink: 0;
 }
 
+/* mdui sizes icon buttons at 2.5rem (40dp), below MD3's 48dp minimum touch
+   target, and its `overflow: hidden` blocks the pseudo-element trick. Growing
+   the box and pulling it back with a negative margin raises the target without
+   letting the bigger box reflow the bar. */
 .page-bar mdui-button-icon {
   min-width: 48px;
   min-height: 48px;
-  margin: 0;
+  margin: -4px;
 }
 
+.step-dots {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.step-pill {
+  width: 24px;
+  height: 8px;
+  border-radius: var(--mdui-shape-corner-full);
+  background-color: rgb(var(--mdui-color-primary));
+  transition: width var(--mdui-motion-duration-medium2) var(--mdui-motion-easing-emphasized);
+}
+
+.step-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: var(--mdui-shape-corner-full);
+  background-color: rgb(var(--mdui-color-outline-variant));
+  transition: background-color var(--mdui-motion-duration-short4) var(--mdui-motion-easing-standard);
+}
+
+.step-dot.is-done {
+  background-color: rgb(var(--mdui-color-primary));
+}
+
+/* ---------- Page body ---------- */
 .page-body {
   flex: 1;
   min-height: 0;
@@ -1463,6 +1939,9 @@ function aspectText(width: string, height: string) {
   overflow: hidden;
 }
 
+/* ============================================================
+   Config surface
+   ============================================================ */
 .config-body {
   flex: 1;
   min-height: 0;
@@ -1486,153 +1965,13 @@ function aspectText(width: string, height: string) {
 }
 
 .loading-preview-area {
+  position: relative;
   display: flex;
   align-items: center;
   justify-content: center;
   flex: 1;
   min-width: 0;
   min-height: 0;
-}
-
-.loading-preview {
-  position: relative;
-  width: 100%;
-  max-width: calc((100vh - 232px) * var(--preview-aspect));
-  overflow: hidden;
-  background-color: #000;
-  border-radius: var(--mdui-shape-corner-small);
-}
-
-.loading-preview svg {
-  display: block;
-  width: 100%;
-  height: 100%;
-  font-family: 'Ubuntu', system-ui, sans-serif;
-}
-
-.preview-credit-label {
-  fill: white;
-  font-size: 14px;
-}
-
-.preview-field {
-  color: white;
-  cursor: text;
-  outline: none;
-  @include mo.effects(opacity, fast);
-}
-
-.preview-field.is-dark {
-  color: black;
-}
-
-.preview-field.is-editing {
-  opacity: 0;
-}
-
-.preview-field text {
-  fill: currentColor;
-}
-
-.preview-field rect {
-  fill: transparent;
-  stroke: currentColor;
-  @include mo.effects(fill, fast);
-}
-
-.preview-field:hover rect,
-.preview-field:focus-visible rect {
-  fill: rgba(255, 255, 255, 0.2);
-  stroke-width: 3;
-}
-
-.preview-field.is-dark:hover rect,
-.preview-field.is-dark:focus-visible rect {
-  fill: rgba(0, 0, 0, 0.12);
-}
-
-.illustration-spinner {
-  position: absolute;
-  top: 50%;
-  left: 69%;
-  width: 32px;
-  height: 32px;
-  transform: translate(-50%, -50%);
-}
-
-.preview-edit-layer {
-  position: fixed;
-  inset: 0;
-  z-index: 100;
-}
-
-.preview-edit-backdrop {
-  position: absolute;
-  inset: 0;
-  background-color: rgba(var(--mdui-color-scrim), 0);
-  backdrop-filter: blur(0);
-  @include mo.effects((background-color, backdrop-filter), fast);
-}
-
-.is-focused .preview-edit-backdrop {
-  background-color: rgba(var(--mdui-color-scrim), 0.35);
-  backdrop-filter: blur(12px);
-}
-
-.preview-editor {
-  position: fixed;
-  color: #fff;
-  border: 1px solid currentColor;
-  background-color: rgba(0, 0, 0, 0.6);
-  font-family: 'Ubuntu', system-ui, sans-serif;
-}
-
-.preview-editor.is-dark {
-  color: #000;
-  background-color: #fff;
-}
-
-.preview-editor input {
-  display: block;
-  width: 100%;
-  height: 100%;
-  padding: 0 8px;
-  border: 0;
-  border-radius: inherit;
-  outline: none;
-  background-color: transparent;
-  color: inherit;
-  font: inherit;
-}
-
-.preview-editor input::placeholder {
-  color: inherit;
-  opacity: 0.55;
-}
-
-.preview-editor-label,
-.preview-editor-hint {
-  position: absolute;
-  left: 0;
-  color: #fff;
-  font-family: 'Roboto', system-ui, sans-serif;
-  font-size: var(--mdui-typescale-body-medium-size);
-  white-space: nowrap;
-  opacity: 0;
-  @include mo.effects(opacity, fast);
-}
-
-.preview-editor-label {
-  bottom: calc(100% + 12px);
-}
-
-.preview-editor-hint {
-  top: calc(100% + 12px);
-}
-
-.is-focused .preview-editor-label,
-.is-focused .preview-editor-hint {
-  opacity: 1;
 }
 
 .field-group {
@@ -1670,44 +2009,41 @@ function aspectText(width: string, height: string) {
   align-items: center;
   justify-content: space-between;
   gap: 16px;
-  min-height: var(--app-touch-target, 48px);
 }
 
+/* ============================================================
+   Options surface — ConfigView fills it edge to edge
+   ============================================================ */
 .options-body {
   flex: 1;
   min-height: 0;
   overflow: hidden;
 }
 
+/* ============================================================
+   Render surface
+   ============================================================ */
 .render-body {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
   display: flex;
   flex-direction: column;
-  gap: var(--app-section-gap, 24px);
-  padding: var(--app-page-padding, 16px) var(--app-page-padding, 16px) calc(24px + env(safe-area-inset-bottom));
-  overscroll-behavior-y: contain;
-}
-
-.render-body > * {
-  width: 100%;
-  max-width: calc(var(--app-content-max-width, 840px) - 32px);
-  margin-inline: auto;
+  gap: 16px;
+  padding: 24px;
 }
 
 .render-hero {
   display: flex;
-  gap: 16px;
-  align-items: flex-start;
-  flex-direction: column;
+  gap: 20px;
+  align-items: center;
 }
 
 .render-cover {
-  width: 100%;
-  height: 140px;
+  width: 168px;
+  height: 168px;
   flex-shrink: 0;
-  border-radius: var(--mdui-shape-corner-medium);
+  border-radius: var(--mdui-shape-corner-extra-large);
   overflow: hidden;
   background-color: rgb(var(--mdui-color-surface-container-highest));
   display: flex;
@@ -1773,6 +2109,7 @@ function aspectText(width: string, height: string) {
   flex-wrap: wrap;
 }
 
+/* Static metadata pills — the same shape as a chip without the interaction. */
 .meta-chip {
   padding: 4px 12px;
   border-radius: var(--mdui-shape-corner-small);
@@ -1785,8 +2122,8 @@ function aspectText(width: string, height: string) {
 .info-rows {
   display: flex;
   flex-direction: column;
-  background-color: rgb(var(--mdui-color-surface-container-low));
-  border-radius: var(--mdui-shape-corner-medium);
+  background-color: rgb(var(--mdui-color-surface-container));
+  border-radius: var(--mdui-shape-corner-large);
   padding: 4px 16px;
 }
 
@@ -1794,8 +2131,7 @@ function aspectText(width: string, height: string) {
   display: flex;
   justify-content: space-between;
   gap: 12px;
-  padding: 12px 0;
-  min-height: 48px;
+  padding: 10px 0;
   border-bottom: 1px solid rgba(var(--mdui-color-outline-variant), 0.5);
   font-size: var(--mdui-typescale-body-medium-size);
   line-height: var(--mdui-typescale-body-medium-line-height);
@@ -1829,13 +2165,15 @@ function aspectText(width: string, height: string) {
 .render-actions {
   display: flex;
   justify-content: flex-end;
-  gap: 8px;
-  flex-direction: column;
+  gap: 10px;
   flex-wrap: wrap;
   margin-top: auto;
   padding-top: 8px;
 }
 
+/* ============================================================
+   Layer 2 — Transient overlays
+   ============================================================ */
 .overlay {
   position: absolute;
   inset: 0;
@@ -1843,8 +2181,7 @@ function aspectText(width: string, height: string) {
   display: flex;
   align-items: center;
   justify-content: center;
-  background-color: rgba(var(--mdui-color-scrim), 0.32);
-  padding: 16px;
+  background-color: rgba(var(--mdui-color-scrim), 0.4);
 }
 
 .overlay-card {
@@ -1852,9 +2189,6 @@ function aspectText(width: string, height: string) {
   border-radius: var(--mdui-shape-corner-extra-large);
   box-shadow: var(--mdui-elevation-level3);
   color: rgb(var(--mdui-color-on-surface));
-  max-width: 100%;
-  max-height: 100%;
-  overflow-y: auto;
 }
 
 .drop-zone {
@@ -1862,7 +2196,7 @@ function aspectText(width: string, height: string) {
   flex-direction: column;
   align-items: center;
   gap: 12px;
-  padding: 24px;
+  padding: 48px;
   border: 2px dashed rgb(var(--mdui-color-primary));
 }
 
@@ -1882,7 +2216,7 @@ function aspectText(width: string, height: string) {
   display: flex;
   align-items: center;
   gap: 16px;
-  padding: 24px;
+  padding: 24px 32px;
 }
 
 .parse-spinner {
@@ -1890,6 +2224,7 @@ function aspectText(width: string, height: string) {
   height: 2rem;
 }
 
+/* ---------- Shortcut help ---------- */
 .shortcut-card {
   display: flex;
   flex-direction: column;
@@ -1897,7 +2232,7 @@ function aspectText(width: string, height: string) {
   width: min(420px, 90vw);
   padding: 20px;
   background-color: rgb(var(--mdui-color-surface-container-high));
-  box-shadow: var(--mdui-elevation-level3);
+  box-shadow: var(--mdui-elevation-level5);
 }
 
 .shortcut-head {
@@ -1953,6 +2288,13 @@ function aspectText(width: string, height: string) {
   margin: 0;
 }
 
+/* ============================================================
+   Motion
+
+   Step pages are peers along the horizontal axis, so they slide (shared-axis X)
+   on a spatial spring; the transient overlays are not spatially related to what
+   they cover, so they use MD3 fade-through instead of a slide.
+   ============================================================ */
 .page-enter-active {
   @include mo.spatial((opacity, transform));
 }
@@ -1973,47 +2315,54 @@ function aspectText(width: string, height: string) {
   transform: translateX(-16px);
 }
 
+/* MD3 fade-through: the outgoing card shrinks away, the incoming one fades in
+   from slightly oversized. */
 .fade {
   @include mo.fade-through(0.92);
 }
 
+/* The scrim itself only needs an opacity change — scaling it would reveal the
+   edges of the surface behind. */
 .fade-enter-active .overlay,
 .fade-leave-active .overlay {
   transition: opacity var(--app-motion-duration-effects-fast) var(--app-motion-spring-effects-fast);
 }
 
-.floating-actions {
-  position: absolute;
-  right: max(16px, env(safe-area-inset-right));
-  bottom: calc(16px + env(safe-area-inset-bottom));
-  display: flex;
-  flex-direction: column;
-  align-items: flex-end;
-  gap: 16px;
-  z-index: 3;
-}
+/* ============================================================
+   Responsive — MD3 window size classes
+   ============================================================ */
 
 /* Compact (< 600px): single column. */
 @include bp.compact {
-  .start-inner {
-    padding: 16px 16px 24px;
-    gap: 16px;
+  /* The carousel shrinks with the window rather than clipping the neighbours:
+     at phone width a single card plus a sliver of each side is all that fits. */
+  .deck {
+    --w: 232px;
   }
-  .bento {
+  .deck-stage {
+    height: 226px;
+  }
+  .deck-arrow {
+    display: none;
+  }
+  .stage-main {
+    gap: 14px;
+    padding: 0 12px;
+  }
+  .open-panel {
     grid-template-columns: 1fr;
   }
-  .cell-open {
-    grid-column: span 1;
+  .history-layer {
+    /* `<mdui-navigation-bar>` is `position: fixed; height: 5rem` and the main area
+       keeps its full height behind it, so a footer pinned to the bottom of the
+       content area lands underneath the bar. Reserve the bar's height here. */
+    padding: 12px 12px calc(12px + 5rem);
   }
-  .open-row {
-    grid-template-columns: 1fr;
+  .choose-stage {
+    padding: 8px 8px calc(32px + 5rem);
   }
-  .hero {
-    align-items: flex-start;
-  }
-  .hero-title {
-    font-size: var(--mdui-typescale-headline-large-size);
-    line-height: var(--mdui-typescale-headline-large-line-height);
+  .history-grid {
+    grid-template-columns: repeat(auto-fill, minmax(120px, 1fr));
   }
   .page-bar {
     height: 56px;
@@ -2026,20 +2375,14 @@ function aspectText(width: string, height: string) {
     grid-template-columns: 1fr;
     gap: 16px;
   }
-  .loading-preview {
-    max-width: none;
-  }
-
   .render-hero {
     flex-direction: column;
     align-items: flex-start;
   }
-
   .render-cover {
     width: 100%;
     height: 140px;
   }
-
   .config-body,
   .render-body {
     padding: 16px;
@@ -2055,15 +2398,24 @@ function aspectText(width: string, height: string) {
   .config-controls .field-toggle {
     grid-column: 1 / -1;
   }
-  .loading-preview {
-    max-width: calc((100vh - 288px) * var(--preview-aspect));
+  .deck {
+    --w: 280px;
   }
-  .bento {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-  .cell-open {
-    grid-column: span 2;
+  .deck-stage {
+    height: 262px;
   }
 }
 
+/* Expanded (≥ 840px): roomier gutters. */
+@include bp.expanded {
+  .deck {
+    --w: 360px;
+  }
+  .deck-stage {
+    height: 320px;
+  }
+  .page-bar {
+    padding: 0 24px 0 12px;
+  }
+}
 </style>
