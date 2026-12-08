@@ -82,6 +82,7 @@ watch(
 
 <template>
   <mdui-select ref="el" :value="selectedKey" @change="onChange">
+    <mdui-icon-arrow-drop-down slot="end-icon" aria-hidden="true"></mdui-icon-arrow-drop-down>
     <mdui-menu-item v-for="opt in options" :key="opt.key" :value="opt.key">{{ opt.label }}</mdui-menu-item>
   </mdui-select>
 </template>

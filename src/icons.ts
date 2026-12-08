@@ -110,6 +110,7 @@ import '@mdui/icons/video-settings--outlined.js';
 import '@mdui/icons/construction--outlined.js';
 import '@mdui/icons/schedule--outlined.js';
 import '@mdui/icons/auto-awesome--outlined.js';
+import '@mdui/icons/language--outlined.js';
 
 // People / status
 import '@mdui/icons/person.js';

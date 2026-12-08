@@ -53,7 +53,8 @@ import { computed, nextTick, onMounted, onUnmounted, reactive } from 'vue';
 import { convertFileSrc } from '@tauri-apps/api/core';
 import { useWindowSize } from './window-size';
 import { announce } from './a11y';
-const { t } = useI18n();
+import { setTitle } from './common';
+const { t, locale } = useI18n();
 const route = useRoute();
 const router = useRouter();
 
@@ -191,6 +192,10 @@ watch(
     if (title) announce(title);
   },
 );
+
+watch(locale, () => {
+  setTitle(t('title-' + ((route.name as string | undefined) ?? 'default')));
+});
 
 const customBackground = ref<string | null>(null);
 
@@ -581,6 +586,12 @@ mdui-navigation-bar-item:focus-visible {
 }
 
 .md-route-target {
+  /* mdui's host style is `flex: 1 0 auto` — shrink 0. A view whose content
+     needs more than "window minus rail" therefore stays at `max-width: 100%`
+     of the whole window and the layout clips its trailing edge, which reads as
+     cards that refuse to compress. Let the main area narrow so views reflow. */
+  flex-shrink: 1;
+  min-width: 0;
   overflow-x: clip;
   scrollbar-gutter: stable;
 }

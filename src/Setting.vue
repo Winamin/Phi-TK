@@ -4,32 +4,26 @@ en:
   settings:
     title: Settings
     outputPath:
-      label: "Custom output path"
-      placeholder: "Click to choose folder or type manually"
-      hint: "Prefer Browser FS API; use Electron for absolute path"
-      aria: "Custom output path"
+      label: "Output folder"
+      current: "Current folder"
+      none: "Default folder (not set)"
     selectFolder: "Select folder"
-    save: "Save"
     copy: "Copy path"
     clear: "Clear"
     saved: "Saved"
-    selected:
-      picked: "Selected folder: {name} (browser does not expose absolute path)"
-      fallback: "Fallback selection: {count} files (root: {root})"
     warning:
-      empty: "Path must not be empty"
       select_error: "Failed to select folder: {msg}"
       copy_error: "Copy failed: please copy manually"
       noBackground: "Set a custom background image first — there is nothing to derive colours from"
       derive_failed: "Could not derive colours from this image"
     background:
-      label: "Custom background"
-      placeholder: "Click to select image file"
-      hint: "Supports JPG, PNG, WEBP format"
-      preview: "Preview of the selected background image"
+      label: "Background image"
+      current: "Current image"
+      none: "No image selected"
       selectFile: "Select image"
       clear: "Clear background"
       saved: "Background saved!"
+      cleared: "Background cleared"
     appearance:
       label: "Appearance"
       mode: "Theme"
@@ -39,36 +33,40 @@ en:
       wallpaperColor: "Colours from wallpaper"
       wallpaperColorTip: "Derives the whole palette from your background image, Material You style. Turn it off to go back to the default blue."
       wallpaperColorDone: "Accent colour derived from the wallpaper: {color}"
+    language:
+      label: "Language"
+      item: "Interface language"
+      hint: "Applies right away and is kept for the next launch"
+      chinese: "Simplified Chinese"
+      english: "English"
+    graphics:
+      label: "Graphics"
+      device: "GPU: {device}, up to {max}x MSAA"
+      unknown: "GPU capability unavailable"
 zh-CN:
   settings:
     title: 设置
     outputPath:
-      label: "自定义输出路径"
-      placeholder: "点击选择文件夹或手动输入"
-      hint: "请输入正确路径"
-      aria: "自定义输出路径"
+      label: "输出路径"
+      current: "当前文件夹"
+      none: "默认目录（未设置）"
     selectFolder: "选择文件夹"
-    save: "保存路径"
     copy: "复制路径"
     clear: "清除"
     saved: "保存成功！"
-    selected:
-      picked: "已选择文件夹：{name}"
-      fallback: "回退选择：{count} 个文件（根：{root})"
     warning:
-      empty: "路径不能为空"
       select_error: "选择文件夹时出错：{msg}"
       copy_error: "复制失败：请手动复制"
       noBackground: "请先设置自定义背景图，否则没有可取色的来源"
       derive_failed: "无法从这张图片取色（格式或读取失败）"
     background:
-      label: "自定义背景"
-      placeholder: "点击选择图片文件"
-      hint: "支持 JPG、PNG、WEBP 格式"
-      preview: "已选背景图的预览"
+      label: "背景图"
+      current: "当前图片"
+      none: "未选择图片"
       selectFile: "选择图片"
       clear: "清除背景"
       saved: "背景已保存！"
+      cleared: "背景已清除"
     appearance:
       label: "外观"
       mode: "主题"
@@ -78,6 +76,16 @@ zh-CN:
       wallpaperColor: "跟随壁纸取色"
       wallpaperColorTip: "从背景图片中提取主色调，生成整套 Material You 配色。关闭后回到默认的蓝色。"
       wallpaperColorDone: "已从壁纸取色：{color}"
+    language:
+      label: "语言"
+      item: "界面语言"
+      hint: "立即生效，下次启动时保持"
+      chinese: "简体中文"
+      english: "English"
+    graphics:
+      label: "图形"
+      device: "显卡：{device}，最高支持 {max}x MSAA"
+      unknown: "无法读取显卡信息"
 </i18n>
 
 <script setup lang="ts">
@@ -85,11 +93,10 @@ import { ref, computed } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { open } from '@tauri-apps/plugin-dialog';
 import { appConfigDir } from '@tauri-apps/api/path';
-import { convertFileSrc } from '@tauri-apps/api/core';
 import { getOutputPath, setOutputPath, clearOutputPath } from './outputPath';
 import { writeText } from '@tauri-apps/plugin-clipboard-manager';
 
-import { RULES as rules, toast } from './common';
+import { changeLocale, toast } from './common';
 import {
   type ThemeMode,
   applyThemeMode,
@@ -101,34 +108,64 @@ import {
   BACKGROUND_KEY,
   getDerivedColor,
 } from './theme';
+import { getMsaaSupport } from './msaa';
 import TipSwitch from './components/TipSwitch.vue';
-import MdTextField from './components/md/MdTextField.vue';
 
 defineOptions({ name: 'SettingsPanel' });
 
-const { t } = useI18n();
+const { t, locale } = useI18n();
 
 const outputPath = ref<string>(getOutputPath());
-const selectedInfo = ref<string | null>(null);
-
 const backgroundPath = ref<string>(localStorage.getItem(BACKGROUND_KEY) || '');
 
 const themeMode = ref<ThemeMode>(getThemeMode());
 const wallpaperColor = ref(isWallpaperColorEnabled());
 const derivedColor = ref<string | null>(getDerivedColor());
 
-const backgroundPreviewUrl = computed(() => {
-  if (backgroundPath.value) {
-    try { return convertFileSrc(backgroundPath.value); } catch { return backgroundPath.value; }
-  }
-  return '';
+/** Last path segment — the folders are long enough that the full one is unreadable here. */
+function baseName(path: string): string {
+  return path.split(/[\\/]/).filter(Boolean).pop() || path;
+}
+
+const backgroundName = computed(() =>
+  backgroundPath.value ? baseName(backgroundPath.value) : '',
+);
+
+/* The recording config probes the same command; `getMsaaSupport` caches that one probe,
+   so printing the adapter here costs nothing extra on the machines that visit both. */
+const gpuDevice = ref('');
+const maxMsaa = ref(1);
+
+getMsaaSupport().then((support) => {
+  if (!support) return;
+  gpuDevice.value = support.device;
+  maxMsaa.value = support.counts[support.counts.length - 1] ?? 1;
 });
+
+const gpuText = computed(() =>
+  gpuDevice.value
+    ? t('settings.graphics.device', { device: gpuDevice.value, max: maxMsaa.value })
+    : t('settings.graphics.unknown'),
+);
 
 function onThemeModeChange(e: Event) {
   const mode = (e.target as HTMLElement & { value?: string }).value as ThemeMode;
   if (!mode || mode === themeMode.value) return;
   themeMode.value = mode;
   applyThemeMode(mode);
+}
+
+/* `changeLocale` folds every Chinese variant onto `zh-CN`, so this component only
+   ever has two states to show — and it reads the active one from i18n rather than
+   from storage, so the group follows a switch made anywhere else. */
+const uiLocale = computed(() => (locale.value === 'en' ? 'en' : 'zh-CN'));
+
+function onLocaleChange(e: Event) {
+  const next = (e.target as HTMLElement & { value?: string }).value;
+  if (!next || next === uiLocale.value) return;
+  // Writes storage, the document language, mdui's own strings and moment's; every
+  // `<i18n>` block in the app follows its composer, so no reload is needed.
+  changeLocale(next);
 }
 
 async function onWallpaperColorChange(enabled: boolean) {
@@ -149,24 +186,18 @@ async function onWallpaperColorChange(enabled: boolean) {
   else toast(t('settings.warning.derive_failed'), 'warning');
 }
 
+/* Picking a folder is the save: with no field to type into there is nothing to confirm
+   afterwards, so the pick lands in storage immediately and the row re-reads it. */
 async function selectFolder() {
-  selectedInfo.value = null;
   try {
     const selected = await open({ directory: true, multiple: false, defaultPath: await appConfigDir() });
     if (selected === null) return;
-    const path = Array.isArray(selected) ? selected[0] : selected;
-    outputPath.value = path;
-    const rootName = path.split(/[\\/]/).pop() || path;
-    selectedInfo.value = t('settings.selected.picked', { name: rootName });
+    setOutputPath(Array.isArray(selected) ? selected[0] : selected);
+    outputPath.value = getOutputPath();
+    toast(t('settings.saved'), 'success');
   } catch (err: any) {
     toast(t('settings.warning.select_error', { msg: err.message || String(err) }), 'warning');
   }
-}
-
-function saveOutputPath() {
-  if (rules.non_empty(outputPath.value) !== true) { toast(t('settings.warning.empty'), 'warning'); return; }
-  setOutputPath(outputPath.value);
-  toast(t('settings.saved'), 'success');
 }
 
 async function copyPath() {
@@ -177,7 +208,6 @@ async function copyPath() {
 
 function clearPath() {
   outputPath.value = '';
-  selectedInfo.value = null;
   clearOutputPath();
 }
 
@@ -208,7 +238,7 @@ function clearBackground() {
   localStorage.removeItem(BACKGROUND_KEY);
   window.dispatchEvent(new CustomEvent('customBackgroundChanged', { detail: null }));
   resetColorScheme();
-  toast(t('settings.background.saved'), 'success');
+  toast(t('settings.background.cleared'), 'success');
 }
 </script>
 
@@ -264,6 +294,32 @@ function clearBackground() {
         </div>
       </div>
 
+      <!-- Language Section -->
+      <div class="section">
+        <div class="section-header">
+          <mdui-icon-language--outlined class="section-icon"></mdui-icon-language--outlined>
+          <span class="section-title">{{ t('settings.language.label') }}</span>
+        </div>
+        <div class="section-card">
+          <div class="setting-item">
+            <div class="item-text">
+              <span class="item-label">{{ t('settings.language.item') }}</span>
+              <span class="item-hint">{{ t('settings.language.hint') }}</span>
+            </div>
+            <mdui-segmented-button-group
+              selects="single"
+              :value="uiLocale"
+              :aria-label="t('settings.language.item')"
+              @change="onLocaleChange">
+              <!-- Each option names itself in its own language, so the choice stays
+                   readable whatever the interface is currently showing. -->
+              <mdui-segmented-button value="en">English</mdui-segmented-button>
+              <mdui-segmented-button value="zh-CN">简体中文</mdui-segmented-button>
+            </mdui-segmented-button-group>
+          </div>
+        </div>
+      </div>
+
       <!-- Output Path Section -->
       <div class="section">
         <div class="section-header">
@@ -271,44 +327,28 @@ function clearBackground() {
           <span class="section-title">{{ t('settings.outputPath.label') }}</span>
         </div>
         <div class="section-card">
-          <div class="setting-item item-block">
-            <MdTextField
-              v-model="outputPath"
-              variant="outlined"
-              required
-              clearable
-              :label="t('settings.outputPath.label')"
-              :placeholder="t('settings.outputPath.placeholder')"
-              :helper="t('settings.outputPath.hint')">
-              <mdui-button-icon slot="end-icon" @click="selectFolder">
-                <mdui-icon-folder-open aria-hidden="true"></mdui-icon-folder-open>
-                <span class="md-sr-only">{{ t('settings.selectFolder') }}</span>
-              </mdui-button-icon>
-            </MdTextField>
+          <div class="setting-item">
+            <div class="item-text">
+              <span class="item-label">{{ t('settings.outputPath.current') }}</span>
+              <span class="item-hint value-text" :class="{ 'is-empty': !outputPath }">
+                {{ outputPath || t('settings.outputPath.none') }}
+              </span>
+            </div>
           </div>
-          <div v-if="selectedInfo" class="item-hint px-4">{{ selectedInfo }}</div>
           <div class="setting-actions">
-            <mdui-button variant="tonal" @click="saveOutputPath">
-              <mdui-icon-save--outlined slot="icon"></mdui-icon-save--outlined>
-              {{ t('settings.save') }}
-            </mdui-button>
-            <mdui-button variant="text" @click="selectFolder">
-              <mdui-icon-folder--outlined slot="icon"></mdui-icon-folder--outlined>
+            <mdui-button variant="tonal" @click="selectFolder">
+              <mdui-icon-folder-open--outlined slot="icon"></mdui-icon-folder-open--outlined>
               {{ t('settings.selectFolder') }}
             </mdui-button>
             <div class="action-spacer"></div>
-            <mdui-tooltip :content="t('settings.copy')">
-              <mdui-button-icon :disabled="!outputPath" @click="copyPath">
-                <mdui-icon-content-copy aria-hidden="true"></mdui-icon-content-copy>
-                <span class="md-sr-only">{{ t('settings.copy') }}</span>
-              </mdui-button-icon>
-            </mdui-tooltip>
-            <mdui-tooltip :content="t('settings.clear')">
-              <mdui-button-icon :disabled="!outputPath" @click="clearPath">
-                <mdui-icon-close aria-hidden="true"></mdui-icon-close>
-                <span class="md-sr-only">{{ t('settings.clear') }}</span>
-              </mdui-button-icon>
-            </mdui-tooltip>
+            <mdui-button variant="text" :disabled="!outputPath" @click="copyPath">
+              <mdui-icon-content-copy slot="icon"></mdui-icon-content-copy>
+              {{ t('settings.copy') }}
+            </mdui-button>
+            <mdui-button variant="text" :disabled="!outputPath" @click="clearPath">
+              <mdui-icon-close slot="icon"></mdui-icon-close>
+              {{ t('settings.clear') }}
+            </mdui-button>
           </div>
         </div>
       </div>
@@ -320,37 +360,42 @@ function clearBackground() {
           <span class="section-title">{{ t('settings.background.label') }}</span>
         </div>
         <div class="section-card">
-          <div class="setting-item item-block">
-            <MdTextField
-              v-model="backgroundPath"
-              variant="outlined"
-              readonly
-              :label="t('settings.background.label')"
-              :placeholder="t('settings.background.placeholder')"
-              :helper="t('settings.background.hint')">
-              <mdui-button-icon slot="end-icon" @click="selectBackground">
-                <mdui-icon-image aria-hidden="true"></mdui-icon-image>
-                <span class="md-sr-only">{{ t('settings.background.selectFile') }}</span>
-              </mdui-button-icon>
-            </MdTextField>
+          <div class="setting-item">
+            <div class="item-text">
+              <span class="item-label">{{ t('settings.background.current') }}</span>
+              <span class="item-hint value-text" :class="{ 'is-empty': !backgroundName }">
+                {{ backgroundName || t('settings.background.none') }}
+              </span>
+            </div>
           </div>
-
-          <div v-if="backgroundPath" class="bg-preview">
-            <img :src="backgroundPreviewUrl" :alt="t('settings.background.preview')" class="preview-img" />
-          </div>
-
           <div class="setting-actions">
             <mdui-button variant="tonal" @click="selectBackground">
               <mdui-icon-image--outlined slot="icon"></mdui-icon-image--outlined>
               {{ t('settings.background.selectFile') }}
             </mdui-button>
             <div class="action-spacer"></div>
-            <mdui-tooltip :content="t('settings.background.clear')">
-              <mdui-button-icon :disabled="!backgroundPath" @click="clearBackground">
-                <mdui-icon-close aria-hidden="true"></mdui-icon-close>
-                <span class="md-sr-only">{{ t('settings.background.clear') }}</span>
-              </mdui-button-icon>
-            </mdui-tooltip>
+            <mdui-button variant="text" :disabled="!backgroundPath" @click="clearBackground">
+              <mdui-icon-close slot="icon"></mdui-icon-close>
+              {{ t('settings.background.clear') }}
+            </mdui-button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Graphics Section -->
+      <div class="section">
+        <div class="section-header">
+          <mdui-icon-memory--outlined class="section-icon"></mdui-icon-memory--outlined>
+          <span class="section-title">{{ t('settings.graphics.label') }}</span>
+        </div>
+        <div class="section-card">
+          <div class="setting-item">
+            <div class="item-text">
+              <!-- The card the recording config would have printed here; it is machine
+                   information, so it is prose rather than a path and stays off the
+                   monospace `.value-text` treatment. -->
+              <span class="item-hint">{{ gpuText }}</span>
+            </div>
           </div>
         </div>
       </div>
@@ -374,6 +419,18 @@ function clearBackground() {
   height: 12px;
   border-radius: 50%;
   border: 1px solid rgba(var(--mdui-color-outline), 0.6);
+}
+
+/* A folder or file instead of prose: monospace keeps the path scannable and
+   `anywhere` lets a long one wrap instead of pushing the card wider than the page. */
+.value-text {
+  font-family: 'Roboto Mono', 'Consolas', monospace;
+  overflow-wrap: anywhere;
+}
+
+.value-text.is-empty {
+  font-family: inherit;
+  opacity: 0.7;
 }
 
 .settings-container {
@@ -405,6 +462,7 @@ function clearBackground() {
   flex-direction: column;
   gap: 0;
   /* Sections are flex items of the scrolling `.settings-scroll`, which squeezes them
+     to fit the viewport; without this they would shrink instead of scrolling. */
   flex-shrink: 0;
 
   /* Sections rise in sequence as the page appears. */
@@ -470,11 +528,7 @@ function clearBackground() {
   font-size: var(--mdui-typescale-body-small-size);
   line-height: var(--mdui-typescale-body-small-line-height);
   color: rgb(var(--mdui-color-on-surface-variant));
-}
-
-.px-4 {
-  padding-left: 20px;
-  padding-right: 20px;
+  min-width: 0;
 }
 
 /* ===== Actions ===== */
@@ -489,23 +543,6 @@ function clearBackground() {
 .action-spacer {
   flex: 1;
   min-width: 8px;
-}
-
-/* ===== Background Preview ===== */
-.bg-preview {
-  margin: 0 20px;
-  width: calc(100% - 40px);
-  max-width: 360px;
-  height: 140px;
-  border-radius: var(--mdui-shape-corner-medium);
-  overflow: hidden;
-  background-color: rgb(var(--mdui-color-surface-container-highest));
-}
-
-.preview-img {
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
 }
 
 /* ===== Responsive ===== */

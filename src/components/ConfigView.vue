@@ -5,6 +5,33 @@ en:
   resolution-custom-label: Custom Resolution
   resolution-custom-hint: 'Width x height, e.g. 3440x1440'
   resolution-invalid: 'Enter a valid resolution with positive integer dimensions, e.g. 3440x1440'
+  resolution-desc: Presets cover common sizes; pick Custom to type your own
+  fps-desc: Higher frame rates look smoother and make larger files
+  encoder-select-desc: Auto prefers a hardware encoder
+  ffmpeg-preset-desc: Slower presets squeeze more quality out of the same size
+  video-format-desc: MP4 plays anywhere; MOV suits multichannel audio
+  bitrate-control-desc: CRF holds quality, CBR holds the bitrate
+  bitrate-desc: Lower values look better and weigh more
+  audio-format-desc: FLAC is lossless, WAV uncompressed, the rest are lossy
+  audio-bit-depth-desc: Only applies to WAV
+  target_audio-desc: Match the source rate to skip resampling
+  chart_ratio-desc: Scales the chart to fit the frame
+  note-speed-factor-desc: Higher speed spreads notes further apart
+  respack-desc: Read from the game folder; refresh to rescan
+  note-scale-desc: Size of the note textures on screen
+  render-list-desc: Elements drawn into the video
+  player-avatar-desc: Shown on the result screen
+  challenge-rank-desc: 1 to 4, as in the game
+  ffmpeg-thread-desc: Runs encoding on more threads, at a cost to CPU
+  double-hint-desc: Highlights notes that are hit together
+  disable-particle-desc: Skips particle effects
+  disable-effect-desc: Skips judgement effects
+  background-desc: Draws the background only
+  bar-desc: Draws the judgement bar
+  score-anim-desc: Animates score changes
+  chart_debug-desc: Shows debug information on the frame
+  flid_x-desc: Mirrors the chart horizontally
+  hand-split-desc: Splits notes by hand
   ffmpeg-preset: Preset
   video-codec: Encoder
   encoder-select: Hardware Encoder
@@ -14,7 +41,7 @@ en:
   encoder-amf: AMD AMF
   encoder-vulkan: Vulkan
   encoder-dx12: DirectX 12
-  encoder-dx12-hint: 此 ffmpeg 构建只带 hevc_d3d12va；若所选编码格式没有对应的 DX12 编码器，会自动回退到 HEVC。
+  encoder-dx12-hint: 此 ffmpeg 构建只带 hevc_d3d12va；若所选编码格式没有对应的 DX12 编码器，会自动回退到 HEVC
   encoder-cpu: CPU Software
   fps: FPS
   hw-accel: Hardware Acceleration
@@ -23,8 +50,6 @@ en:
   fxaa-tips: Causes blur, not recommended
   sample-count: Sample Count
   sample-count-off: Off (1x)
-  sample-count-device: 'GPU: {device}, up to {max}x MSAA'
-  sample-count-unknown: 'GPU capability unavailable; using 1/2/4/8'
   bitrate-control: Bitrate Control
   bitrate: Bitrate (kbps)
   ffmpeg-thread: Thread Optimization
@@ -84,6 +109,7 @@ en:
 
   settings: Settings
   cat:
+    preset: Presets
     output: Output
     recording: Recording
     game: Game
@@ -93,7 +119,7 @@ en:
 
   group:
     resolution-fps: Resolution & Frame Rate
-    encoder: Encoder
+    encoder: 'Encoder & Format'
     bitrate: Bitrate
     performance: 'Performance & quality'
     volume: Volume
@@ -112,6 +138,33 @@ zh-CN:
   resolution: 分辨率
   resolution-custom: 自定义
   resolution-custom-label: 自定义分辨率
+  resolution-desc: 预设覆盖常见尺寸，选「自定义」可手动输入
+  fps-desc: 帧率越高越流畅，文件也越大
+  encoder-select-desc: 自动会优先使用硬件编码
+  ffmpeg-preset-desc: 越慢的预设，同体积下画质越好
+  video-format-desc: MP4 兼容性最好，MOV 更适合多声道
+  bitrate-control-desc: CRF 恒定质量，CBR 恒定码率
+  bitrate-desc: 数值越低画质越好，文件也越大
+  audio-format-desc: FLAC 无损、WAV 未压缩，其余为有损
+  audio-bit-depth-desc: 仅在 WAV 格式下生效
+  target_audio-desc: 与源音频采样率一致可避免重采样
+  chart_ratio-desc: 缩放谱面以适配画面
+  note-speed-factor-desc: 流速越高，音符在画面上越分散
+  respack-desc: 从游戏目录读取，刷新可重新扫描
+  note-scale-desc: 音符贴图在画面中的大小
+  render-list-desc: 勾选后该元素会画进视频
+  player-avatar-desc: 会显示在结算画面中
+  challenge-rank-desc: 与游戏内一致，1 到 4
+  ffmpeg-thread-desc: 多线程并行编码，会占用更多 CPU
+  double-hint-desc: 双押时高亮对应的音符
+  disable-particle-desc: 不渲染粒子特效
+  disable-effect-desc: 不渲染判定特效
+  background-desc: 只把背景画进视频
+  bar-desc: 把判定条画进视频
+  score-anim-desc: 显示分数变化的动画
+  chart_debug-desc: 在画面上显示调试信息
+  flid_x-desc: 左右翻转谱面
+  hand-split-desc: 按手序拆分音符
   ffmpeg-preset: 编码预设
   video-codec: 编码器
   encoder-select: 硬件编码器
@@ -121,7 +174,7 @@ zh-CN:
   encoder-amf: AMD AMF
   encoder-vulkan: Vulkan
   encoder-dx12: DirectX 12
-  encoder-dx12-hint: This ffmpeg build only ships hevc_d3d12va; if the selected codec has no DX12 encoder, it falls back to HEVC.
+  encoder-dx12-hint: This ffmpeg build only ships hevc_d3d12va; if the selected codec has no DX12 encoder, it falls back to HEVC
   encoder-cpu: CPU 软编码
   fps: 帧率
   hw-accel: 硬件加速
@@ -130,8 +183,6 @@ zh-CN:
   fxaa-tips: 会导致画面模糊
   sample-count: 采样数
   sample-count-off: 关闭
-  sample-count-device: 显卡：{device}，最高支持 {max}x MSAA
-  sample-count-unknown: 未能检测到显卡信息，使用 1/2/4/8
   bitrate-control: 码率控制
   bitrate: 码率（kbps）
   ffmpeg-thread: 线程优化
@@ -191,6 +242,7 @@ zh-CN:
 
   settings: 设置
   cat:
+    preset: 预设
     output: 输出
     recording: 录制
     game: 游戏
@@ -200,7 +252,7 @@ zh-CN:
 
   group:
     resolution-fps: 分辨率与帧率
-    encoder: 编码器
+    encoder: 编码器与格式
     bitrate: 码率
     performance: 性能与画质
     volume: 音量
@@ -224,8 +276,10 @@ const { t } = useI18n();
 import { convertFileSrc, invoke } from '@tauri-apps/api/core';
 import { open } from '@tauri-apps/plugin-dialog';
 import { toast, anyFilter, toastError, validateFields } from '@/common';
+import { getMsaaSupport } from '@/msaa';
 import type { RenderConfig } from '@/model';
-import PresetBar from './PresetBar.vue';
+import CardCrumb from './CardCrumb.vue';
+import CardSearch from './CardSearch.vue';
 import TipSwitch from './TipSwitch.vue';
 import MdSelect from './md/MdSelect.vue';
 import MdSlider from './md/MdSlider.vue';
@@ -286,6 +340,7 @@ const STD_CHALLENGE_COLORS = ['white', 'green', 'blue', 'red', 'golden', 'rainbo
 const form = ref<HTMLFormElement>();
 
 const categories = [
+  { key: 'preset', icon: 'mdui-icon-save--outlined', activeIcon: 'mdui-icon-save' },
   { key: 'output', icon: 'mdui-icon-videocam--outlined', activeIcon: 'mdui-icon-videocam' },
   { key: 'recording', icon: 'mdui-icon-music-note--outlined', activeIcon: 'mdui-icon-music-note' },
   { key: 'game', icon: 'mdui-icon-sports-esports--outlined', activeIcon: 'mdui-icon-sports-esports' },
@@ -296,6 +351,27 @@ const categories = [
 
 const activeCategory = ref<(typeof categories)[number]['key']>('output');
 const activeIndex = computed(() => categories.findIndex((c) => c.key === activeCategory.value));
+
+const search = ref('');
+
+function applySearch() {
+  const needle = search.value.trim().toLowerCase();
+  const card = form.value?.querySelector<HTMLElement>('.category-card.is-active');
+  if (!card) return;
+  card.querySelectorAll<HTMLElement>('.settings-section').forEach((section) => {
+    const title = section.querySelector('.section-title')?.textContent?.toLowerCase() ?? '';
+    const whole = title.includes(needle);
+    let hits = 0;
+    section.querySelectorAll<HTMLElement>('.setting-line, .switch-grid > *, .chip-row').forEach((row) => {
+      const match = whole || (row.textContent ?? '').toLowerCase().includes(needle);
+      row.classList.toggle('is-hidden', !match);
+      if (match) hits += 1;
+    });
+    section.classList.toggle('is-hidden', hits === 0);
+  });
+}
+
+watch([search, activeCategory], applySearch);
 
 /* One switch is two halves of the same motion: the sheet in hand defocuses on
    f(x) = x² until it reaches `--switch-blur`, then the sheet taking over plays
@@ -566,8 +642,6 @@ const fps = ref('60');
 const sampleCount = ref(1);
 const FALLBACK_MSAA_COUNTS = [1, 2, 4, 8];
 const msaaCounts = ref(FALLBACK_MSAA_COUNTS);
-const msaaDevice = ref('');
-const msaaLoaded = ref(false);
 
 const msaaItems = computed(() =>
   msaaCounts.value.map((samples) => ({
@@ -575,25 +649,20 @@ const msaaItems = computed(() =>
     value: samples,
   })),
 );
-const maxMsaa = computed(() => msaaCounts.value[msaaCounts.value.length - 1] ?? 1);
 
 function clampSampleCount(samples: number) {
   const usable = msaaCounts.value.filter((n) => n <= samples);
   return usable.length ? usable[usable.length - 1] : 1;
 }
 
+/* The adapter name this probe also returns is printed on the settings page, so this
+   view only takes the ladder and leaves the card behind: `getMsaaSupport` caches the
+   one probe both views share. */
 async function updateMsaaSupport() {
-  try {
-    const support = (await invoke('get_msaa_sample_counts')) as { device: string; counts: number[] };
-    if (support.counts.length) {
-      msaaCounts.value = support.counts;
-      msaaDevice.value = support.device;
-      sampleCount.value = clampSampleCount(sampleCount.value);
-    }
-  } catch {
-    /* empty */
-  } finally {
-    msaaLoaded.value = true;
+  const support = await getMsaaSupport();
+  if (support?.counts.length) {
+    msaaCounts.value = support.counts;
+    sampleCount.value = clampSampleCount(sampleCount.value);
   }
 }
 updateMsaaSupport();
@@ -1040,9 +1109,9 @@ async function createPreset() {
     toastError(e);
   }
 }
-async function deletePreset() {
+async function deletePreset(key = preset.value.key) {
   try {
-    await invoke('remove_preset', { name: preset.value.key });
+    await invoke('remove_preset', { name: key });
     await updatePresets();
     toast(t('preset-deleted'), 'success');
   } catch (e) {
@@ -1110,6 +1179,49 @@ async function replacePreset() {
         :class="{ 'is-peek-top': peek === 'top' }"
         :style="stackStyle">
         <div class="card-stack">
+          <!-- ==================== PRESETS ==================== -->
+          <section
+            class="category-card"
+            :class="cardClasses('preset')"
+            :style="cardDepth('preset')"
+            :aria-hidden="activeCategory !== 'preset' ? 'true' : undefined"
+            :inert="activeCategory !== 'preset'">
+            <span class="sheet-tab" :class="sheetTab('preset')" aria-hidden="true">
+              {{ t('cat.preset') }}
+            </span>
+            <div class="card-head">
+              <h2 class="card-title">{{ t('presets') }}</h2>
+            </div>
+            <div class="settings-scroll">
+              <div class="preset-list">
+                <div
+                  v-for="item in presets"
+                  :key="item.key"
+                  class="preset-row"
+                  :class="{ 'is-active': item.key === preset.key }"
+                  role="button"
+                  tabindex="0"
+                  @click="onPresetChange(item.key)"
+                  @keydown.enter="onPresetChange(item.key)">
+                  <mdui-icon-check class="preset-check" aria-hidden="true"></mdui-icon-check>
+                  <span class="preset-name">{{ item.name }}</span>
+                  <mdui-button-icon v-if="item.key !== 'default'" class="preset-delete" :aria-label="t('preset-delete')" @click.stop="deletePreset(item.key)">
+                    <mdui-icon-delete--outlined aria-hidden="true"></mdui-icon-delete--outlined>
+                  </mdui-button-icon>
+                </div>
+              </div>
+              <div class="preset-actions">
+                <mdui-button variant="outlined" @click="createPreset">
+                  <mdui-icon-add slot="icon"></mdui-icon-add>
+                  {{ t('preset-new') }}
+                </mdui-button>
+                <mdui-button variant="outlined" :disabled="preset.key === 'default'" @click="replacePreset">
+                  <mdui-icon-save--outlined slot="icon"></mdui-icon-save--outlined>
+                  {{ t('preset-save') }}
+                </mdui-button>
+              </div>
+            </div>
+          </section>
           <!-- ==================== OUTPUT ==================== -->
           <section
             class="category-card"
@@ -1121,88 +1233,87 @@ async function replacePreset() {
               {{ t('cat.output') }}
             </span>
             <div class="card-head">
-              <PresetBar
-                :model-value="preset.key"
-                :items="presets"
-                :savable="preset.key !== 'default'"
-                @update:model-value="onPresetChange"
-                @create="createPreset"
-                @save="replacePreset"
-                @remove="deletePreset" />
+              <CardCrumb :label="t('cat.output')" />
+              <CardSearch v-model="search" />
             </div>
             <div class="settings-scroll">
-              <div class="settings-stack">
-                <section class="settings-section">
-                  <h2 class="section-title">{{ t('group.resolution-fps') }}</h2>
-                  <div class="setting-card">
-                    <div class="field-row">
-                      <MdSelect v-model="resolutionSelection" variant="outlined" :items="resolutionItems" :label="t('resolution')" />
-                    </div>
-                    <div v-if="customResolution" class="field-row">
-                      <MdTextField v-model="resolution" variant="outlined" :label="t('resolution-custom-label')" placeholder="3440x1440" required />
-                    </div>
-                    <div class="field-row">
-                      <MdTextField v-model="fps" variant="outlined" inputmode="numeric" :label="t('fps')" />
-                    </div>
-                  </div>
-                </section>
+              <section class="settings-section">
+                <h2 class="section-title">{{ t('group.resolution-fps') }}</h2>
+                <div class="setting-line">
+                  <span class="line-label">{{ t('resolution') }}</span>
+                  <MdSelect v-model="resolutionSelection" variant="outlined" :items="resolutionItems" :label="t('resolution')" />
+                  <span class="line-desc">{{ t('resolution-desc') }}</span>
+                </div>
+                <div v-if="customResolution" class="setting-line">
+                  <span class="line-label">{{ t('resolution-custom-label') }}</span>
+                  <MdTextField v-model="resolution" variant="outlined" :label="t('resolution-custom-label')" placeholder="3440x1440" required />
+                </div>
+                <div class="setting-line">
+                  <span class="line-label">{{ t('fps') }}</span>
+                  <MdTextField v-model="fps" variant="outlined" inputmode="numeric" :label="t('fps')" class="line-num" />
+                  <span class="line-desc">{{ t('fps-desc') }}</span>
+                </div>
+              </section>
 
-                <section class="settings-section">
-                  <h2 class="section-title">{{ t('group.encoder') }}</h2>
-                  <div class="setting-card">
-                    <div class="field-row">
-                      <MdSelect v-model="videoCodec" variant="outlined" :items="VIDEO_CODECS" :label="t('video-codec')" />
-                      <MdSelect v-model="encoder" variant="outlined" :items="ENCODERS" :label="t('encoder-select')" />
-                    </div>
+              <section class="settings-section">
+                <h2 class="section-title">{{ t('group.encoder') }}</h2>
+                <div class="setting-line">
+                  <span class="line-label">{{ t('video-codec') }}</span>
+                  <MdSelect v-model="videoCodec" variant="outlined" :items="VIDEO_CODECS" :label="t('video-codec')" />
+                </div>
+                <div class="setting-line is-child">
+                  <span class="line-label">{{ t('encoder-select') }}</span>
+                  <MdSelect v-model="encoder" variant="outlined" :items="ENCODERS" :label="t('encoder-select')" />
+                  <span class="line-desc">{{ t('encoder-select-desc') }}</span>
+                </div>
+                <p v-if="encoder === 'dx12'" class="line-desc">{{ t('encoder-dx12-hint') }}</p>
+                <div class="setting-line is-child">
+                  <span class="line-label">{{ t('ffmpeg-preset') }}</span>
+                  <MdSelect v-model="ffmpegPreset" variant="outlined" :items="FFMPEG_PRESETS" :label="t('ffmpeg-preset')" />
+                  <span class="line-desc">{{ t('ffmpeg-preset-desc') }}</span>
+                </div>
+                <div class="setting-line">
+                  <span class="line-label">{{ t('video-format') }}</span>
+                  <MdSelect v-model="videoFormat" variant="outlined" :items="VIDEO_FORMAT" :label="t('video-format')" />
+                  <span class="line-desc">{{ t('video-format-desc') }}</span>
+                </div>
+              </section>
 
-                    <div v-if="encoder === 'dx12'" class="field-hint">{{ t('encoder-dx12-hint') }}</div>
-                    <div class="field-row">
-                      <MdSelect v-model="ffmpegPreset" variant="outlined" :items="FFMPEG_PRESETS" :label="t('ffmpeg-preset')" />
-                      <MdSelect v-model="videoFormat" variant="outlined" :items="VIDEO_FORMAT" :label="t('video-format')" />
-                    </div>
-                  </div>
-                </section>
+              <section class="settings-section">
+                <h2 class="section-title">{{ t('group.bitrate') }}</h2>
+                <div class="setting-line">
+                  <span class="line-label">{{ t('bitrate-control') }}</span>
+                  <MdSelect :model-value="bitrateControl" variant="outlined" :items="bitrateControls" :label="t('bitrate-control')" @update:model-value="setBitrateControl" />
+                  <span class="line-desc">{{ t('bitrate-control-desc') }}</span>
+                </div>
+                <div class="setting-line is-child">
+                  <span class="line-label">{{ bitrateLabel }}</span>
+                  <MdTextField
+                    v-model="bitrateInput"
+                    variant="outlined"
+                    type="number"
+                    :inputmode="bitrateControl === 'CBR' ? 'decimal' : 'numeric'"
+                    :label="bitrateLabel"
+                    :min="bitrateControl === 'CBR' ? 0.001 : qualityMin"
+                    :max="bitrateControl === 'CBR' ? undefined : qualityMax"
+                    :step="bitrateControl === 'CBR' ? 'any' : 1"
+                    required />
+                  <span class="line-desc">{{ t('bitrate-desc') }}</span>
+                </div>
+              </section>
 
-                <section class="settings-section">
-                  <h2 class="section-title">{{ t('group.bitrate') }}</h2>
-                  <div class="setting-card">
-                    <div class="field-row">
-                      <MdSelect :model-value="bitrateControl" variant="outlined" :items="bitrateControls" :label="t('bitrate-control')" @update:model-value="setBitrateControl" />
-                      <MdTextField
-                        v-model="bitrateInput"
-                        variant="outlined"
-                        type="number"
-                        :inputmode="bitrateControl === 'CBR' ? 'decimal' : 'numeric'"
-                        :label="bitrateLabel"
-                        :min="bitrateControl === 'CBR' ? 0.001 : qualityMin"
-                        :max="bitrateControl === 'CBR' ? undefined : qualityMax"
-                        :step="bitrateControl === 'CBR' ? 'any' : 1"
-                        required />
-                    </div>
-                  </div>
-                </section>
-
-                <!-- 采样数 sits here, not in 分辨率与帧率: MSAA is a quality
-                     lever, and this box is already the one that trades speed for
-                     picture (FXAA, hardware acceleration) — a resolution group
-                     holding an anti-aliasing setting made both boxes read wrong. -->
-                <section class="settings-section">
-                  <h2 class="section-title">{{ t('group.performance') }}</h2>
-                  <div class="setting-card">
-                    <div class="field-row">
-                      <MdSelect v-model="sampleCount" variant="outlined" :items="msaaItems" :label="t('sample-count')" />
-                    </div>
-                    <div v-if="msaaLoaded" class="field-hint" style="margin-left: 16px">
-                      {{ msaaDevice ? t('sample-count-device', { device: msaaDevice, max: maxMsaa }) : t('sample-count-unknown') }}
-                    </div>
-                    <div class="switch-grid">
-                      <TipSwitch v-model="hwAccel" :label="t('hw-accel')" :tooltip="t('hw-accel-tips')" />
-                      <TipSwitch v-model="fxaa" :label="t('fxaa')" :tooltip="t('fxaa-tips')" />
-                      <TipSwitch v-model="ffmpegThread" :label="t('ffmpeg-thread')" />
-                    </div>
-                  </div>
-                </section>
-              </div>
+              <section class="settings-section">
+                <h2 class="section-title">{{ t('group.performance') }}</h2>
+                <div class="setting-line">
+                  <span class="line-label">{{ t('sample-count') }}</span>
+                  <MdSelect v-model="sampleCount" variant="outlined" :items="msaaItems" :label="t('sample-count')" />
+                  <TipSwitch v-model="hwAccel" :label="t('hw-accel')" :tooltip="t('hw-accel-tips')" />
+                </div>
+                <div class="switch-grid">
+                  <TipSwitch v-model="fxaa" :label="t('fxaa')" :desc="t('fxaa-tips')" />
+                  <TipSwitch v-model="ffmpegThread" :label="t('ffmpeg-thread')" :desc="t('ffmpeg-thread-desc')" />
+                </div>
+              </section>
             </div>
           </section>
           <!-- ==================== RECORDING ==================== -->
@@ -1216,52 +1327,50 @@ async function replacePreset() {
               {{ t('cat.recording') }}
             </span>
             <div class="card-head">
-              <PresetBar
-                :model-value="preset.key"
-                :items="presets"
-                :savable="preset.key !== 'default'"
-                @update:model-value="onPresetChange"
-                @create="createPreset"
-                @save="replacePreset"
-                @remove="deletePreset" />
+              <CardCrumb :label="t('cat.recording')" />
+              <CardSearch v-model="search" />
             </div>
             <div class="settings-scroll">
-              <div class="settings-stack">
-                <section class="settings-section">
-                  <h2 class="section-title">{{ t('group.volume') }}</h2>
-                  <div class="setting-card">
-                    <div class="setting-item">
-                      <span class="md3-icon-badge item-icon"><mdui-icon-music-note></mdui-icon-music-note></span>
-                      <span class="item-label">{{ t('volume-music') }}</span>
-                      <!-- The readout sits in a fixed-width slot so the two sliders'
-                     tracks line up, which a bare percentage would not guarantee. -->
-                      <span class="item-value">{{ pctLabel(volumeMusic) }}</span>
-                    </div>
-                    <MdSlider v-model="volumeMusic" class="item-slider" :min="0" :max="2" :step="0.01" :labelFormatter="pctLabel" />
-                    <mdui-divider></mdui-divider>
-                    <div class="setting-item">
-                      <span class="md3-icon-badge item-icon"><mdui-icon-volume-up></mdui-icon-volume-up></span>
-                      <span class="item-label">{{ t('volume-sfx') }}</span>
-                      <span class="item-value">{{ pctLabel(volumeSfx) }}</span>
-                    </div>
-                    <MdSlider v-model="volumeSfx" class="item-slider" :min="0" :max="2" :step="0.01" :labelFormatter="pctLabel" />
-                  </div>
-                </section>
+              <section class="settings-section">
+                <h2 class="section-title">{{ t('group.volume') }}</h2>
+                <div class="setting-line is-slider">
+                  <div class="slider-head">
+                    <span class="slider-name">{{ t('volume-music') }}</span>
+                    <span class="line-value">{{ pctLabel(volumeMusic) }}</span>
+                </div>
+                  <MdSlider v-model="volumeMusic" class="line-slider" :min="0" :max="2" :step="0.01" :labelFormatter="pctLabel" :label="t('volume-music')" />
+                </div>
+                <div class="setting-line is-slider">
+                  <div class="slider-head">
+                    <span class="slider-name">{{ t('volume-sfx') }}</span>
+                    <span class="line-value">{{ pctLabel(volumeSfx) }}</span>
+                </div>
+                  <MdSlider v-model="volumeSfx" class="line-slider" :min="0" :max="2" :step="0.01" :labelFormatter="pctLabel" :label="t('volume-sfx')" />
+                </div>
+              </section>
 
-                <section class="settings-section">
-                  <h2 class="section-title">{{ t('group.audio-format') }}</h2>
-                  <div class="setting-card">
-                    <div class="field-row">
-                      <MdSelect v-model="audioFormat" variant="outlined" :items="AUDIO_FORMATS" :label="t('audio-format')" />
-                      <MdSelect v-model="audioBit" variant="outlined" :items="AUDIO_BITS" :label="t('audio-bit-depth')" :disabled="audioFormat !== 'wav'" />
-                    </div>
-                    <div class="field-row">
-                      <MdSelect v-model="targetAudio" variant="outlined" :items="SAMPLE_RATES" :label="t('target_audio')" />
-                      <MdTextField v-model="bufferSize" variant="outlined" :number="true" inputmode="numeric" :label="t('buffer_size')" />
-                    </div>
-                  </div>
-                </section>
-              </div>
+              <section class="settings-section">
+                <h2 class="section-title">{{ t('group.audio-format') }}</h2>
+                <div class="setting-line">
+                  <span class="line-label">{{ t('audio-format') }}</span>
+                  <MdSelect v-model="audioFormat" variant="outlined" :items="AUDIO_FORMATS" :label="t('audio-format')" />
+                  <span class="line-desc">{{ t('audio-format-desc') }}</span>
+                </div>
+                <div class="setting-line is-child">
+                  <span class="line-label">{{ t('audio-bit-depth') }}</span>
+                  <MdSelect v-model="audioBit" variant="outlined" :items="AUDIO_BITS" :label="t('audio-bit-depth')" :disabled="audioFormat !== 'wav'" />
+                  <span class="line-desc">{{ t('audio-bit-depth-desc') }}</span>
+                </div>
+                <div class="setting-line is-child">
+                  <span class="line-label">{{ t('target_audio') }}</span>
+                  <MdSelect v-model="targetAudio" variant="outlined" :items="SAMPLE_RATES" :label="t('target_audio')" />
+                  <span class="line-desc">{{ t('target_audio-desc') }}</span>
+                </div>
+                <div class="setting-line">
+                  <span class="line-label">{{ t('buffer_size') }}</span>
+                  <MdTextField :model-value="String(bufferSize)" @update:model-value="bufferSize = Number($event)" variant="outlined" inputmode="numeric" :label="t('buffer_size')" class="line-num" />
+                </div>
+              </section>
             </div>
           </section>
           <!-- ==================== GAME ==================== -->
@@ -1275,53 +1384,48 @@ async function replacePreset() {
               {{ t('cat.game') }}
             </span>
             <div class="card-head">
-              <PresetBar
-                :model-value="preset.key"
-                :items="presets"
-                :savable="preset.key !== 'default'"
-                @update:model-value="onPresetChange"
-                @create="createPreset"
-                @save="replacePreset"
-                @remove="deletePreset" />
+              <CardCrumb :label="t('cat.game')" />
+              <CardSearch v-model="search" />
             </div>
             <div class="settings-scroll">
-              <div class="settings-stack">
-                <section class="settings-section">
-                  <h2 class="section-title">{{ t('group.chart-scale') }}</h2>
-                  <div class="setting-card">
-                    <div class="setting-item">
-                      <span class="item-label">{{ t('chart_ratio') }}</span>
-                      <span class="item-value">{{ numLabel(chartRatio) }}</span>
-                    </div>
-                    <MdSlider v-model="chartRatio" class="item-slider" :min="0.05" :max="1" :step="0.01" :labelFormatter="numLabel" />
-                    <mdui-divider></mdui-divider>
-                    <div class="setting-item">
-                      <span class="item-label">{{ t('note-speed-factor') }}</span>
-                      <span class="item-value">{{ numLabel(noteSpeedFactor) }}</span>
-                    </div>
-                    <MdSlider v-model="noteSpeedFactor" class="item-slider" :min="0.1" :max="2" :step="0.01" :labelFormatter="numLabel" />
-                    <mdui-divider></mdui-divider>
-                    <div class="switch-grid">
-                      <TipSwitch v-model="background" :label="t('background')" />
-                      <TipSwitch v-model="bar" :label="t('bar')" />
-                      <TipSwitch v-model="scoreAmin" :label="t('score-anim')" />
-                    </div>
-                  </div>
-                </section>
+              <section class="settings-section">
+                <h2 class="section-title">{{ t('group.chart-scale') }}</h2>
+                <div class="setting-line is-slider">
+                  <div class="slider-head">
+                    <span class="slider-name">{{ t('chart_ratio') }}</span>
+                    <span class="line-value">{{ numLabel(chartRatio) }}</span>
+                </div>
+                  <MdSlider v-model="chartRatio" class="line-slider" :min="0.05" :max="1" :step="0.01" :labelFormatter="numLabel" :label="t('chart_ratio')" />
+                </div>
+                <div class="setting-line is-slider">
+                  <div class="slider-head">
+                    <span class="slider-name">{{ t('note-speed-factor') }}</span>
+                    <span class="line-value">{{ numLabel(noteSpeedFactor) }}</span>
+                </div>
+                  <MdSlider v-model="noteSpeedFactor" class="line-slider" :min="0.1" :max="2" :step="0.01" :labelFormatter="numLabel" :label="t('note-speed-factor')" />
+                </div>
+                <div class="switch-grid">
+                  <TipSwitch v-model="background" :label="t('background')" :desc="t('background-desc')" />
+                  <TipSwitch v-model="bar" :label="t('bar')" :desc="t('bar-desc')" />
+                  <TipSwitch v-model="scoreAmin" :label="t('score-anim')" :desc="t('score-anim-desc')" />
+                </div>
+              </section>
 
-                <section class="settings-section">
-                  <h2 class="section-title">{{ t('group.text-ending') }}</h2>
-                  <div class="setting-card">
-                    <div class="field-row">
-                      <MdTextField v-model="combo" variant="outlined" :label="t('combo')" />
-                      <MdTextField v-model="watermark" variant="outlined" :label="t('watermark')" />
-                    </div>
-                    <div class="field-row">
-                      <MdTextField v-model="endingLength" variant="outlined" inputmode="decimal" :label="t('ending-length')" />
-                    </div>
-                  </div>
-                </section>
-              </div>
+              <section class="settings-section">
+                <h2 class="section-title">{{ t('group.text-ending') }}</h2>
+                <div class="setting-line">
+                  <span class="line-label">{{ t('combo') }}</span>
+                  <MdTextField v-model="combo" variant="outlined" :label="t('combo')" />
+                </div>
+                <div class="setting-line">
+                  <span class="line-label">{{ t('watermark') }}</span>
+                  <MdTextField v-model="watermark" variant="outlined" :label="t('watermark')" />
+                </div>
+                <div class="setting-line">
+                  <span class="line-label">{{ t('ending-length') }}</span>
+                  <MdTextField v-model="endingLength" variant="outlined" inputmode="decimal" :label="t('ending-length')" class="line-num" />
+                </div>
+              </section>
             </div>
           </section>
           <!-- ==================== GRAPHICS ==================== -->
@@ -1335,92 +1439,78 @@ async function replacePreset() {
               {{ t('cat.graphics') }}
             </span>
             <div class="card-head">
-              <PresetBar
-                :model-value="preset.key"
-                :items="presets"
-                :savable="preset.key !== 'default'"
-                @update:model-value="onPresetChange"
-                @create="createPreset"
-                @save="replacePreset"
-                @remove="deletePreset" />
+              <CardCrumb :label="t('cat.graphics')" />
+              <CardSearch v-model="search" />
             </div>
             <div class="settings-scroll">
-              <div class="settings-stack">
-                <section class="settings-section">
-                  <h2 class="section-title">{{ t('group.respack') }}</h2>
-                  <div class="setting-card">
-                    <div class="respack-row">
-                      <MdSelect
-                        class="respack-select"
-                        variant="outlined"
-                        :model-value="respack.index"
-                        :items="respacks"
-                        item-title="name"
-                        item-value="index"
-                        :label="t('respack')"
-                        @update:model-value="onRespackChange" />
-                      <mdui-tooltip :content="t('refresh')">
-                        <mdui-button-icon @click="updateRespacks">
-                          <mdui-icon-refresh aria-hidden="true"></mdui-icon-refresh>
-                          <span class="md-sr-only">{{ t('refresh') }}</span>
-                        </mdui-button-icon>
-                      </mdui-tooltip>
-                      <mdui-tooltip :content="t('open-folder')">
-                        <mdui-button-icon @click="openRespackFolder">
-                          <mdui-icon-folder-open aria-hidden="true"></mdui-icon-folder-open>
-                          <span class="md-sr-only">{{ t('open-folder') }}</span>
-                        </mdui-button-icon>
-                      </mdui-tooltip>
-                    </div>
-                  </div>
-                </section>
+              <section class="settings-section">
+                <h2 class="section-title">{{ t('group.respack') }}</h2>
+                <div class="setting-line">
+                  <span class="line-label">{{ t('respack') }}</span>
+                  <MdSelect
+                    variant="outlined"
+                    :model-value="respack.index"
+                    :items="respacks"
+                    item-title="name"
+                    item-value="index"
+                    :label="t('respack')"
+                    @update:model-value="onRespackChange" />
+                  <span class="line-desc">{{ t('respack-desc') }}</span>
+                  <mdui-tooltip :content="t('refresh')">
+                    <mdui-button-icon @click="updateRespacks">
+                      <mdui-icon-refresh aria-hidden="true"></mdui-icon-refresh>
+                      <span class="md-sr-only">{{ t('refresh') }}</span>
+                    </mdui-button-icon>
+                  </mdui-tooltip>
+                  <mdui-tooltip :content="t('open-folder')">
+                    <mdui-button-icon @click="openRespackFolder">
+                      <mdui-icon-folder-open aria-hidden="true"></mdui-icon-folder-open>
+                      <span class="md-sr-only">{{ t('open-folder') }}</span>
+                    </mdui-button-icon>
+                  </mdui-tooltip>
+                </div>
+              </section>
 
-                <section class="settings-section">
-                  <h2 class="section-title">{{ t('group.note-scale') }}</h2>
-                  <div class="setting-card">
-                    <div class="setting-item">
-                      <span class="item-label">{{ t('note-scale') }}</span>
-                      <span class="item-value">{{ numLabel(noteScale) }}</span>
-                    </div>
-                    <MdSlider v-model="noteScale" class="item-slider" :min="0" :max="5" :step="0.05" :labelFormatter="numLabel" />
-                  </div>
-                </section>
+              <section class="settings-section">
+                <h2 class="section-title">{{ t('group.note-scale') }}</h2>
+                <div class="setting-line is-slider">
+                  <div class="slider-head">
+                    <span class="slider-name">{{ t('note-scale') }}</span>
+                    <span class="line-value">{{ numLabel(noteScale) }}</span>
+                </div>
+                  <MdSlider v-model="noteScale" class="line-slider" :min="0" :max="5" :step="0.05" :labelFormatter="numLabel" :label="t('note-scale')" />
+                </div>
+              </section>
 
-                <section class="settings-section">
-                  <h2 class="section-title">{{ t('group.effects') }}</h2>
-                  <div class="setting-card">
-                    <div class="switch-grid">
-                      <TipSwitch v-model="doubleHint" :label="t('double-hint')" />
-                      <TipSwitch v-model="aggressive" :label="t('aggressive')" :tooltip="t('aggressive-tips')" />
-                      <TipSwitch v-model="disableParticle" :label="t('disable-particle')" />
-                      <TipSwitch v-model="disableEffect" :label="t('disable-effect')" />
-                    </div>
-                  </div>
-                </section>
+              <section class="settings-section">
+                <h2 class="section-title">{{ t('group.effects') }}</h2>
+                <div class="switch-grid">
+                  <TipSwitch v-model="doubleHint" :label="t('double-hint')" :desc="t('double-hint-desc')" />
+                  <TipSwitch v-model="aggressive" :label="t('aggressive')" :desc="t('aggressive-tips')" />
+                  <TipSwitch v-model="disableParticle" :label="t('disable-particle')" :desc="t('disable-particle-desc')" />
+                  <TipSwitch v-model="disableEffect" :label="t('disable-effect')" :desc="t('disable-effect-desc')" />
+                </div>
+              </section>
 
-                <section class="settings-section">
-                  <h2 class="section-title">{{ t('group.ui') }}</h2>
-                  <div class="setting-card">
-                    <!-- Filter chips are `<mdui-chip variant="filter">`'s only correct use:
-                   a multi-select set of independent display toggles. -->
-                    <div class="ui-grid">
-                      <mdui-chip
-                        v-for="item in renderList"
-                        :key="item"
-                        variant="filter"
-                        selectable
-                        :selected="render.includes(item)"
-                        @change="
-                          (e: Event) => {
-                            (e.target as any).selected ? render.push(item) : (render = render.filter((x) => x !== item));
-                          }
-                        ">
-                        {{ item }}
-                      </mdui-chip>
-                    </div>
-                  </div>
-                </section>
-              </div>
+              <section class="settings-section">
+                <h2 class="section-title">{{ t('group.ui') }}</h2>
+                <div class="chip-row">
+                  <mdui-chip
+                    v-for="item in renderList"
+                    :key="item"
+                    variant="filter"
+                    selectable
+                    :selected="render.includes(item)"
+                    @change="
+                      (e: Event) => {
+                        (e.target as any).selected ? render.push(item) : (render = render.filter((x) => x !== item));
+                      }
+                    ">
+                    {{ item }}
+                  </mdui-chip>
+                <p class="line-desc">{{ t('render-list-desc') }}</p>
+                </div>
+              </section>
             </div>
           </section>
           <!-- ==================== PLAYER ==================== -->
@@ -1434,51 +1524,45 @@ async function replacePreset() {
               {{ t('cat.player') }}
             </span>
             <div class="card-head">
-              <PresetBar
-                :model-value="preset.key"
-                :items="presets"
-                :savable="preset.key !== 'default'"
-                @update:model-value="onPresetChange"
-                @create="createPreset"
-                @save="replacePreset"
-                @remove="deletePreset" />
+              <CardCrumb :label="t('cat.player')" />
+              <CardSearch v-model="search" />
             </div>
             <div class="settings-scroll">
-              <div class="settings-stack">
-                <section class="settings-section">
-                  <h2 class="section-title">{{ t('group.profile') }}</h2>
-                  <div class="setting-card">
-                    <div class="avatar-row">
-                      <div class="avatar">
-                        <img v-if="avatarUrl" :src="avatarUrl" alt="" class="avatar-img" />
-                        <mdui-icon-person v-else class="avatar-fallback"></mdui-icon-person>
-                      </div>
-                      <div class="avatar-text">
-                        <span class="md3-title-medium">{{ t('player-avatar') }}</span>
-                        <span class="md3-caption">{{ playerName || t('player-name') }}</span>
-                      </div>
-                      <mdui-button variant="outlined" @click="chooseAvatar">
-                        <mdui-icon-image--outlined slot="icon"></mdui-icon-image--outlined>
-                        {{ t('player-avatar') }}
-                      </mdui-button>
-                    </div>
-                    <div class="field-row">
-                      <MdTextField v-model="playerName" variant="outlined" :label="t('player-name')" />
-                      <MdTextField v-model="playerRks" variant="outlined" inputmode="decimal" :label="t('player-rks')" />
-                    </div>
-                  </div>
-                </section>
+              <section class="settings-section">
+                <h2 class="section-title">{{ t('group.profile') }}</h2>
+                <div class="setting-line">
+                  <div class="avatar">
+                    <img v-if="avatarUrl" :src="avatarUrl" alt="" class="avatar-img" />
+                    <mdui-icon-person v-else class="avatar-fallback"></mdui-icon-person>
+                </div>
+                  <mdui-button variant="outlined" @click="chooseAvatar">
+                    <mdui-icon-image--outlined slot="icon"></mdui-icon-image--outlined>
+                    {{ t('player-avatar') }}
+                  </mdui-button>
+                  <span class="line-desc">{{ t('player-avatar-desc') }}</span>
+                </div>
+                <div class="setting-line">
+                  <span class="line-label">{{ t('player-name') }}</span>
+                  <MdTextField v-model="playerName" variant="outlined" :label="t('player-name')" />
+                </div>
+                <div class="setting-line">
+                  <span class="line-label">{{ t('player-rks') }}</span>
+                  <MdTextField v-model="playerRks" variant="outlined" inputmode="decimal" :label="t('player-rks')" class="line-num" />
+                </div>
+              </section>
 
-                <section class="settings-section">
-                  <h2 class="section-title">{{ t('group.challenge') }}</h2>
-                  <div class="setting-card">
-                    <div class="field-row">
-                      <MdTextField v-model="challengeRank" variant="outlined" inputmode="numeric" :label="t('challenge-rank')" />
-                      <MdSelect v-model="challengeColor" variant="outlined" :items="challengeColors" :label="t('challenge-color')" />
-                    </div>
-                  </div>
-                </section>
-              </div>
+              <section class="settings-section">
+                <h2 class="section-title">{{ t('group.challenge') }}</h2>
+                <div class="setting-line">
+                  <span class="line-label">{{ t('challenge-rank') }}</span>
+                  <MdTextField v-model="challengeRank" variant="outlined" inputmode="numeric" :label="t('challenge-rank')" class="line-num" />
+                  <span class="line-desc">{{ t('challenge-rank-desc') }}</span>
+                </div>
+                <div class="setting-line is-child">
+                  <span class="line-label">{{ t('challenge-color') }}</span>
+                  <MdSelect v-model="challengeColor" variant="outlined" :items="challengeColors" :label="t('challenge-color')" />
+                </div>
+              </section>
             </div>
           </section>
           <!-- ==================== DEBUG ==================== -->
@@ -1492,29 +1576,19 @@ async function replacePreset() {
               {{ t('cat.debug') }}
             </span>
             <div class="card-head">
-              <PresetBar
-                :model-value="preset.key"
-                :items="presets"
-                :savable="preset.key !== 'default'"
-                @update:model-value="onPresetChange"
-                @create="createPreset"
-                @save="replacePreset"
-                @remove="deletePreset" />
+              <CardCrumb :label="t('cat.debug')" />
+              <CardSearch v-model="search" />
             </div>
             <div class="settings-scroll">
-              <div class="settings-stack">
-                <section class="settings-section">
-                  <h2 class="section-title">{{ t('group.debug') }}</h2>
-                  <div class="setting-card">
-                    <div class="switch-grid">
-                      <TipSwitch v-model="chartDebug" :label="t('chart_debug')" />
-                      <TipSwitch v-model="flidX" :label="t('flid_x')" />
-                      <TipSwitch v-model="handSplit" :label="t('hand-split')" />
-                      <TipSwitch v-model="disableLoading" :label="t('disable-loading')" :tooltip="t('disable-loading-tips')" />
-                    </div>
-                  </div>
-                </section>
-              </div>
+              <section class="settings-section">
+                <h2 class="section-title">{{ t('group.debug') }}</h2>
+                <div class="switch-grid">
+                  <TipSwitch v-model="chartDebug" :label="t('chart_debug')" :desc="t('chart_debug-desc')" />
+                  <TipSwitch v-model="flidX" :label="t('flid_x')" :desc="t('flid_x-desc')" />
+                  <TipSwitch v-model="handSplit" :label="t('hand-split')" :desc="t('hand-split-desc')" />
+                  <TipSwitch v-model="disableLoading" :label="t('disable-loading')" :desc="t('disable-loading-tips')" />
+                </div>
+              </section>
             </div>
           </section>
         </div>
@@ -1526,13 +1600,6 @@ async function replacePreset() {
 <style scoped lang="scss">
 @use '../styles/breakpoints' as bp;
 @use '../styles/motion' as mo;
-
-.field-hint {
-  margin-top: 6px;
-  font-size: 12px;
-  line-height: 1.5;
-  opacity: 0.65;
-}
 
 /* ============================================================
    ConfigView — landscape tablet MD3
@@ -1749,8 +1816,33 @@ async function replacePreset() {
    row disappear. Only the front card's copy is reachable; the rest are behind
    `inert` cards. */
 .card-head {
+  position: relative;
   flex-shrink: 0;
-  padding: 16px 24px 0;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 14px 24px 0;
+}
+
+/* A section's own rule leaves the pane within a few pixels of scroll, so during a
+   hand-over the crumb lays one down here — on the fold, at the content width — and
+   `CardCrumb` writes its weight as the heading climbs. Unset on cards without a crumb,
+   where it stays invisible. */
+.card-head::after {
+  content: '';
+  position: absolute;
+  inset: auto 24px 0;
+  height: 1px;
+  background-color: rgba(var(--mdui-color-outline-variant), var(--crumb-rule, 0));
+  pointer-events: none;
+}
+
+.card-title {
+  margin: 0;
+  font-size: var(--mdui-typescale-title-small-size);
+  font-weight: 500;
+  letter-spacing: 0.01em;
+  color: rgb(var(--mdui-color-on-surface));
 }
 
 /* ---------- Card stack ----------
@@ -1906,45 +1998,18 @@ async function replacePreset() {
   transition-delay: var(--tab-delay, 0ms);
 }
 
-/* ---------- Scrolling settings column ----------
-   One card's scroll container, and a *stable* two-column grid.
-
-   Two columns is not arbitrary: every destination has an even number of groups
-   (output 4, recording 2, game 2, graphics 4, player 2, debug 1), so the rows
-   always fill completely. The previous `auto-fit` track cap let the count drift
-   between two and four as the window changed, which produced half-empty rows
-   and cards ending at different heights — the ragged look this replaces.
-
-   The count is stated rather than derived (`repeat(2, …)`) because the card takes
-   its width from the pane: an `auto-fit` track minimum would quietly add a third
-   column on a wide pane and leave the fourth group stranded on a row of its own.
-   Compact windows drop to one column below. */
 .settings-scroll {
+
   flex: 1;
   min-height: 0;
   overflow-y: auto;
   scrollbar-width: thin;
-  padding: 20px 24px 28px;
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  /* Centred, not top-aligned: a destination with little to say (output's four
-     groups against a tall sheet) would otherwise hang off the top edge and leave
-     all of its air at the bottom, while the rail's pills — centred on the pane —
-     drift away from the form instead of lining up with it.
-
-     `safe` is the whole point of the pair: an overflowing destination must start
-     at its first row and scroll, never have its opening row parked above the
-     scrollport. Declared twice on purpose — engines without overflow alignment
-     drop the second declaration and keep the old top-aligned behaviour. */
-  align-content: start;
-  align-content: safe center;
-  width: 100%;
-  /* Row gap larger than column gap: groups stacked vertically need more air
-     between them than neighbours sitting side by side. */
-  gap: 28px 24px;
+  padding: 4px 24px 24px;
   scroll-behavior: smooth;
 }
 
+/* English labels are longer than their Chinese counterparts; the column widens
+   instead of letting every other row wrap to two lines. */
 /* The sheet takes no selection (see `.category-card`), but a field is still a
    field: its own text stays selectable. */
 .settings-scroll input,
@@ -1952,156 +2017,214 @@ async function replacePreset() {
   user-select: text;
 }
 
-.settings-stack {
-  display: contents;
-}
-
 .settings-section {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  min-width: 0;
+  padding-bottom: 8px;
 
-  /* The groups rise in sequence as the pane appears. `.settings-stack` is
-     `display: contents`, so each visible stack's sections form their own
-     1..N sequence and the stagger restarts per destination. */
   @include mo.enter-rise(10px);
   @include mo.stagger(6, 40ms, 40ms);
 }
 
-/* ---------- Section title ----------
-   Flush with the card edge below it. It used to carry `padding: 0 4px`, which
-   put the header 4px right of the card and 12px left of the card's contents —
-   three different left edges in one group. */
+/* The rule rides on the title, not on the section: a filtered-out section is
+   `display: none`, which still counts as a previous sibling, so a section's own
+   border would end up drawn above whichever section happened to come first. */
 .section-title {
-  margin: 0;
-  padding: 0;
+  margin: 0 0 8px;
+  padding-top: 16px;
+  /* `CardCrumb` writes `--crumb-fade` on the section it is currently claiming, so the
+     rule above a title goes away together with the hand-over — same weight, same
+     scroll position, and it stops when the scroll stops. Unset elsewhere. */
+  border-top: 1px solid rgba(var(--mdui-color-outline-variant), var(--crumb-fade, 1));
   font-size: var(--mdui-typescale-title-small-size);
   font-weight: 500;
   line-height: var(--mdui-typescale-title-small-line-height);
   letter-spacing: 0.01em;
+  color: rgb(var(--mdui-color-on-surface));
+}
+
+.settings-section {
+  --line-label: 124px;
+}
+
+.setting-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0 10px;
+  min-height: 34px;
+  margin-bottom: 8px;
+  min-width: 0;
+}
+
+/* The label column starts where the section title does, not where the control
+   does: right-aligned labels drift away from the title by however long the text
+   happens to be, so nothing in the sheet shared a left edge. Left-aligned, every
+   label lines up with the title above it and the controls still share the column
+   the fixed width guarantees. */
+.line-label {
+  flex: 0 0 var(--line-label);
+  min-width: 0;
+  text-align: left;
+  font-size: var(--mdui-typescale-body-large-size);
+  line-height: 1.35;
   color: rgb(var(--mdui-color-on-surface-variant));
 }
 
-/* ---------- Setting card ----------
-   Row spacing is a single `gap` on the card rather than a padding on each row
-   type. The old scheme gave `.field-row`, `.switch-grid`, `.setting-item` and
-   `.item-slider` four different paddings, so the vertical rhythm inside a card
-   depended on which kinds of row it happened to contain. Now rows only carry
-   their 16dp side padding and the card owns all vertical spacing. */
-.setting-card {
-  background-color: rgb(var(--mdui-color-surface-container-low));
-  border-radius: var(--mdui-shape-corner-extra-large);
-  padding: 14px 0;
+html[lang='en'] .settings-section {
+  --line-label: 136px;
+}
+
+/* MD3 nests sub-items on the 8dp grid: one step (16dp) of padding, no extra
+   column arithmetic — the row keeps its own label/control rhythm, it is simply
+   placed one step deeper. */
+.setting-line.is-child {
+  padding-left: 24px;
+}
+
+.setting-line.is-slider {
+  display: block;
+}
+
+.slider-head {
   display: flex;
-  flex-direction: column;
-  gap: 14px;
-  /* The fill is an effect and the corner radius is a shape, so they run on
-     separate MD3 clocks — the radius settles on the slower spatial spring. */
-  transition-property: background-color, border-radius;
-  transition-duration: var(--app-motion-duration-effects-default), var(--app-motion-duration-spatial-slow);
-  transition-timing-function: var(--app-motion-spring-effects-default), var(--app-motion-spring-spatial-slow);
-}
-
-/* Focus morphs the card from an extra-large rounded rectangle to a tighter one —
-   a shape change, which is exactly what MD3 reserves spatial springs for. */
-.setting-card:focus-within {
-  background-color: rgb(var(--mdui-color-surface-container));
-  border-radius: var(--mdui-shape-corner-large);
-}
-
-/* ---------- Form rows ----------
-   Side padding only; the card's `gap` supplies all vertical spacing. */
-.field-row {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
+  align-items: baseline;
+  justify-content: space-between;
   gap: 12px;
-  padding: 0 16px;
+  font-size: 15px;
+  color: rgb(var(--mdui-color-on-surface-variant));
 }
 
-/* A lone control spans the row rather than sitting in a half-width column. */
-.field-row > :only-child {
-  grid-column: 1 / -1;
+.setting-line > :is(mdui-select, mdui-text-field) {
+  flex: 0 1 200px;
+  min-width: 0;
+}
+
+.setting-line > .line-num {
+  flex: 0 0 80px;
+}
+
+.setting-line :deep(mdui-text-field)::part(label),
+.setting-line :deep(mdui-select)::part(text-field__label) {
+  display: none;
+}
+
+.setting-line :deep(mdui-text-field)::part(container),
+.setting-line :deep(mdui-select)::part(text-field__container) {
+  border-radius: var(--mdui-shape-corner-small);
+}
+
+.setting-line :deep(mdui-text-field)::part(input),
+.setting-line :deep(mdui-select)::part(text-field__input) {
+  padding-block: 5px;
+  font-size: var(--mdui-typescale-body-large-size);
+}
+
+.line-desc {
+  flex: 0 0 calc(100% - var(--line-label) - 10px);
+  margin: 1px 0 0 calc(var(--line-label) + 10px);
+  font-size: 11px;
+  line-height: 1.5;
+  color: rgb(var(--mdui-color-on-surface-variant));
+  opacity: 0.7;
 }
 
 .switch-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
-  gap: 8px 12px;
-  padding: 0 16px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px 24px;
+  padding: 6px 0 2px;
 }
 
-/* ---------- Slider rows ---------- */
-.setting-item {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  padding: 0 16px;
+.line-slider {
+  display: block;
+  width: 100%;
 }
 
-.item-icon {
-  width: 2.25rem;
-  height: 2.25rem;
-  font-size: 1.1rem;
-}
-
-.item-label {
-  flex: 1;
-  min-width: 0;
-  font-size: var(--mdui-typescale-body-medium-size);
-  line-height: var(--mdui-typescale-body-medium-line-height);
-  color: rgb(var(--mdui-color-on-surface));
-}
-
-/* Fixed-width readout so stacked sliders share one track alignment. */
-.item-value {
+.line-value {
+  flex: 0 0 auto;
   min-width: 3.5rem;
   text-align: right;
-  flex-shrink: 0;
-  color: rgb(var(--mdui-color-primary));
   font-family: 'Roboto Mono', 'Consolas', monospace;
   font-size: var(--mdui-typescale-body-medium-size);
   font-weight: 600;
   font-variant-numeric: tabular-nums;
+  color: rgb(var(--mdui-color-primary));
 }
 
-.item-slider {
-  display: block;
-  padding: 0 16px;
-}
-
-/* ---------- Resource pack row ---------- */
-.respack-row {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 0 16px;
-}
-
-.respack-select {
-  flex: 1;
-  min-width: 0;
-}
-
-/* ---------- UI display filter chips ---------- */
-.ui-grid {
+.chip-row {
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
-  padding: 0 16px;
+  padding: 6px 0 2px;
 }
 
-/* ---------- Avatar ---------- */
-.avatar-row {
+.is-hidden {
+  display: none;
+}
+
+.preset-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 12px 0 4px;
+  border-top: 1px solid rgb(var(--mdui-color-outline-variant));
+}
+
+.preset-row {
+  position: relative;
   display: flex;
   align-items: center;
-  gap: 16px;
-  padding: 0 16px;
+  gap: 8px;
+  min-height: 40px;
+  padding: 0 4px 0 34px;
+  border-radius: var(--mdui-shape-corner-small);
+  font-size: 15px;
+  color: rgb(var(--mdui-color-on-surface));
+  cursor: pointer;
+  transition: background-color var(--app-motion-duration-effects-fast) var(--app-motion-spring-effects-fast);
+}
+
+.preset-row:hover {
+  background-color: rgba(var(--mdui-color-on-surface), 0.06);
+}
+
+.preset-row.is-active {
+  color: rgb(var(--mdui-color-primary));
+}
+
+.preset-row:focus-visible {
+  outline: 2px solid rgb(var(--mdui-color-primary));
+  outline-offset: -2px;
+}
+
+.preset-check {
+  position: absolute;
+  left: 8px;
+  font-size: 18px;
+  opacity: 0;
+  color: rgb(var(--mdui-color-primary));
+}
+
+.preset-row.is-active .preset-check {
+  opacity: 1;
+}
+
+.preset-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.preset-actions {
+  display: flex;
+  gap: 8px;
+  padding-bottom: 12px;
 }
 
 .avatar {
-  width: 64px;
-  height: 64px;
+  width: 44px;
+  height: 44px;
   flex-shrink: 0;
   display: flex;
   align-items: center;
@@ -2119,15 +2242,7 @@ async function replacePreset() {
 }
 
 .avatar-fallback {
-  font-size: 2rem;
-}
-
-.avatar-text {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  flex: 1;
-  min-width: 0;
+  font-size: 1.5rem;
 }
 
 /* ============================================================
@@ -2145,13 +2260,11 @@ async function replacePreset() {
 
 @include bp.below-large {
   .settings-scroll {
-    padding: 12px 20px 28px;
+
+    padding: 4px 20px 24px;
   }
   .card-head {
     padding: 12px 20px 0;
-  }
-  .setting-card {
-    border-radius: var(--mdui-shape-corner-large);
   }
 }
 
@@ -2179,13 +2292,16 @@ async function replacePreset() {
     padding: 8px 16px 0;
   }
   .settings-scroll {
-    grid-template-columns: minmax(0, 1fr);
-    gap: 12px;
-    padding: 8px 16px 20px;
+    padding: 4px 16px 20px;
   }
-  .field-row {
+  .setting-line {
+    padding-block: 4px;
+  }
+  .setting-line > :is(mdui-select, mdui-text-field) {
+    flex: 1 1 140px;
+  }
+  .switch-grid {
     grid-template-columns: minmax(0, 1fr);
-    gap: 8px;
   }
 }
 </style>
