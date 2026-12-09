@@ -7,7 +7,8 @@
     <color name="teal_700">#FF018786</color>
     <color name="black">#FF000000</color>
     <color name="white">#FFFFFFFF</color>
-    <!-- A transparent adaptive-icon background is drawn as a black plate by most
-         launchers; the logo is yellow, so give it a light plate instead. -->
-    <color name="ic_launcher_background">#FFFFFFFF</color>
+    <!-- The launcher icon is the transparent artwork itself: no adaptive
+         background plate is declared, so launchers that honour icon
+         transparency paint the PNG as-is. -->
+    <color name="ic_launcher_background">#00000000</color>
 </resources>
