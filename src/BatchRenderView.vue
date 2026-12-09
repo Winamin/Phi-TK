@@ -164,7 +164,7 @@ zh-CN:
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
-import { invoke } from '@tauri-apps/api/core';
+import { convertFileSrc, invoke } from '@tauri-apps/api/core';
 import { getOutputPathArg } from './outputPath';
 import { importChart, pickChartFiles } from './chart-files';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
@@ -425,8 +425,8 @@ async function addFolder() {
 }
 
 /**
- * Illustrations come back from the backend as raw bytes and are painted through blob
- * URLs, so every one of them has to be released when its card goes away.
+ * Illustrations are staged by the backend into its cache and returned as paths;
+ * `convertFileSrc` turns each into an `asset://` URL the webview can paint.
  *
  * They live in their own map rather than on the chart record: that keeps thousands of
  * URLs out of the persisted JSON and out of the deep watcher, and — because only the
@@ -439,15 +439,11 @@ const coverQueue: string[] = [];
 const COVER_CONCURRENCY = 3;
 let coverBusy = 0;
 
-function releaseCover(url: string | undefined) {
-  if (url?.startsWith('blob:')) URL.revokeObjectURL(url);
-}
-
 async function coverUrlFor(chart: BatchChart) {
   const illustration = chart.chartInfo?.illustration;
   if (!illustration) return null;
-  const data = await invoke<ArrayBuffer | number[]>('load_chart_illustration', { path: chart.path, illustration });
-  return URL.createObjectURL(new Blob([new Uint8Array(data as ArrayBuffer)]));
+  const cached = await invoke<string>('load_chart_illustration', { path: chart.path, illustration });
+  return convertFileSrc(cached);
 }
 
 const chartsById = computed(() => new Map(charts.value.map((c) => [c.id, c])));
@@ -461,9 +457,7 @@ function pumpCovers() {
     coverInflight.add(id);
     coverUrlFor(chart)
       .then((url) => {
-        if (!url) return;
-        if (covers.has(id)) releaseCover(url);
-        else covers.set(id, url);
+        if (url && !covers.has(id)) covers.set(id, url);
       })
       .catch((e) => console.error('Failed to load chart illustration:', e))
       .finally(() => {
@@ -543,7 +537,6 @@ async function clearList() {
   if (!charts.value.length) return;
   if (!(await askConfirm(t('clear-list') + '?'))) return;
   charts.value = [];
-  for (const url of covers.values()) releaseCover(url);
   covers.clear();
 }
 
@@ -617,7 +610,6 @@ function removeRendered(id: string) {
   const index = charts.value.findIndex((c) => c.id === id);
   if (index < 0) return;
   charts.value.splice(index, 1);
-  releaseCover(covers.get(id));
   covers.delete(id);
   if (editingChartId.value === id) closeEditDialog();
 }
@@ -735,7 +727,6 @@ onUnmounted(() => {
   disposed = true;
   unlistenFns.forEach((fn) => fn());
   unlistenFns.length = 0;
-  for (const url of covers.values()) releaseCover(url);
   covers.clear();
   window.removeEventListener('pointerdown', onWindowPointerDown);
   window.removeEventListener('resize', measurePanel);
