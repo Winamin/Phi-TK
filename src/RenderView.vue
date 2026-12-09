@@ -232,7 +232,7 @@ async function loadChart(file: string) {
        everything after this point — covers, render, history — needs that path. */
     const imported = await importChart(file);
     chartPath = imported.path;
-    renderCover.value = null;
+    setRenderCover(null);
     clearChartIllustration();
     chartInfo.value = imported.info;
     loadChartIllustration(imported.path, chartInfo.value.illustration);
@@ -349,12 +349,28 @@ const renderMsg = ref(''),
   renderProgress = ref<number>(),
   renderDuration = ref<number>();
 const renderCover = ref<string | null>(null);
+/* Illustrations come back as bytes, so they are painted through blob URLs. Those have
+   to be handed back explicitly; `renderCover` may also hold an `asset://` URL (a task's
+   cover file), which is why the release below only touches `blob:`. */
+const coverUrls = new Set<string>();
 
-/** The backend stages the illustration in the app cache and returns its path;
- *  `convertFileSrc` turns that into an `asset://` URL the webview can paint. */
+function releaseCover(url: string | null | undefined) {
+  if (!url || !url.startsWith('blob:')) return;
+  URL.revokeObjectURL(url);
+  coverUrls.delete(url);
+}
+
+function setRenderCover(url: string | null) {
+  if (renderCover.value !== url) releaseCover(renderCover.value);
+  renderCover.value = url;
+}
+
+/** The backend returns the illustration's bytes; an object URL paints them. */
 async function coverUrlFor(path: string, illustration: string) {
-  const cached = await invoke<string>('load_chart_illustration', { path, illustration });
-  return convertFileSrc(cached);
+  const data = await invoke<ArrayBuffer | number[]>('load_chart_illustration', { path, illustration });
+  const url = URL.createObjectURL(new Blob([new Uint8Array(data as ArrayBuffer)]));
+  coverUrls.add(url);
+  return url;
 }
 let coverPollInterval: ReturnType<typeof setInterval> | null = null;
 track(listen('render-msg', (msg) => (renderMsg.value = msg.payload as string)));
@@ -383,7 +399,7 @@ async function pollRenderTask() {
     const task = tasks?.find((t) => t.path === chartPath);
     if (!task) return;
 
-    if (task.cover && !renderCover.value) renderCover.value = convertFileSrc(task.cover);
+    if (task.cover && !renderCover.value) setRenderCover(convertFileSrc(task.cover));
 
     const status = task.status;
     if (status.type === 'rendering') {
@@ -574,8 +590,11 @@ async function loadChartIllustration(path: string, illustration?: string) {
   illustrationLoading.value = true;
   try {
     const cover = await coverUrlFor(path, illustration);
-    if (disposed || request !== illustrationRequest) return;
-    renderCover.value = cover;
+    if (disposed || request !== illustrationRequest) {
+      releaseCover(cover);
+      return;
+    }
+    setRenderCover(cover);
   } catch (e) {
     if (!disposed && request === illustrationRequest) {
       console.error('Failed to load chart illustration:', e);
@@ -586,7 +605,10 @@ async function loadChartIllustration(path: string, illustration?: string) {
   }
 }
 
-onUnmounted(clearChartIllustration);
+onUnmounted(() => {
+  clearChartIllustration();
+  for (const url of [...coverUrls]) releaseCover(url);
+});
 
 /** The dim slider stores 0–1 but reads better as a percentage on the handle label. */
 const dimLabel = (value: number) => `${Math.round(value * 100)}%`;
@@ -611,7 +633,7 @@ function resetAndGoChoose() {
   stepIndex.value = 1;
   chartInfo.value = undefined;
   chartPath = '';
-  renderCover.value = null;
+  setRenderCover(null);
   clearChartIllustration();
 }
 
@@ -696,6 +718,7 @@ function rememberChart(info: ChartInfo | undefined, path: string) {
 function forgetChart(path: string) {
   menuPath.value = null;
   recentCharts.value = recentCharts.value.filter((x) => x.path !== path);
+  releaseCover(covers.get(path));
   covers.delete(path);
   lostCharts.delete(path);
   persistRecent();
@@ -703,7 +726,7 @@ function forgetChart(path: string) {
 }
 
 /**
- * Resolves a chart's illustration into an `asset://` URL. Failures are silent:
+ * Resolves a chart's illustration and stores it as a blob URL. Failures are silent:
  * a chart with no illustration is legitimate, and one that is gone is reported by
  * `checkHistory`, not here.
  */
@@ -713,6 +736,7 @@ async function ensureCover(entry: RecentChart) {
   try {
     const url = await coverUrlFor(entry.path, entry.illustration);
     if (!disposed) covers.set(entry.path, url);
+    else releaseCover(url);
   } catch {
     /* No illustration, or the path disappeared — `checkHistory` decides. */
   } finally {

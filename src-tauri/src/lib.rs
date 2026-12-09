@@ -30,10 +30,9 @@ use prpr::{
 use render_config::{RenderConfig, RenderParams};
 use serde::Serialize;
 use std::{
-    collections::{hash_map::DefaultHasher, HashMap},
+    collections::HashMap,
     fs::File,
     future::Future,
-    hash::{Hash, Hasher},
     io::{BufRead, BufReader, BufWriter},
     ops::DerefMut,
     path::{Path, PathBuf},
@@ -273,38 +272,12 @@ async fn view_video(uri: Option<String>) -> Result<(), InvokeError> {
     Err(InvokeError::from("Open your gallery to view videos"))
 }
 
-/**
- * Stages a chart's illustration in the app cache and returns the file's path.
- * The webview cannot open an archive itself, and TasksView already proves that
- * `convertFileSrc` can serve a plain file from the app sandbox, so browsing
- * views get a reusable path instead of raw bytes.
- */
 #[tauri::command]
-async fn load_chart_illustration(
-    app: tauri::AppHandle,
-    path: PathBuf,
-    illustration: String,
-) -> Result<String, InvokeError> {
+async fn load_chart_illustration(path: &Path, illustration: &str) -> Result<tauri::ipc::Response, InvokeError> {
     wrap_async(async move {
-        let mut fs = fs::fs_from_file(&path).with_context(|| mtl!("read-chart-failed"))?;
-        let data = fs
-            .load_file(&illustration)
-            .await
-            .with_context(|| format!("failed to load chart illustration: {illustration}"))?;
-
-        let mut hasher = DefaultHasher::new();
-        path.hash(&mut hasher);
-        illustration.hash(&mut hasher);
-        let extension = Path::new(&illustration)
-            .extension()
-            .and_then(|v| v.to_str())
-            .filter(|v| v.chars().all(|ch| ch.is_ascii_alphanumeric()))
-            .unwrap_or("img");
-        let cover_path = ensure_dir(app.path().app_cache_dir()?.join("chart-covers"))
-            .join(format!("{:016x}.{extension}", hasher.finish()));
-        tokio::fs::write(&cover_path, data).await?;
-
-        Ok(cover_path.display().to_string())
+        let mut fs = fs::fs_from_file(path).with_context(|| mtl!("read-chart-failed"))?;
+        let data = fs.load_file(illustration).await?;
+        Ok(tauri::ipc::Response::new(data))
     })
     .await
 }
