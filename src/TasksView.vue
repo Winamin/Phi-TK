@@ -6,6 +6,7 @@ en:
     pending: Pending…
     loading: Loading…
     mixing: Mixing…
+    saving: Saving to the gallery…
     rendering: "Exporting { fps } FPS · estimated to end { estimate }"
     done: Done, took { duration }
     canceled: Canceled
@@ -23,6 +24,7 @@ en:
     pending: Pending
     loading: Loading
     mixing: Mixing
+    saving: Saving
     rendering: Rendering
     done: Done
     canceled: Canceled
@@ -38,6 +40,7 @@ zh-CN:
     pending: 等待中…
     loading: 加载中…
     mixing: 混音中…
+    saving: 正在保存到相册…
     rendering: "导出中 { fps } FPS · 预计 { estimate } 结束"
     done: 已完成，耗时总时间 { duration }
     canceled: 已取消
@@ -55,6 +58,7 @@ zh-CN:
     pending: 等待中
     loading: 加载中
     mixing: 混音中
+    saving: 保存中
     rendering: 渲染中
     done: 已完成
     canceled: 已取消
@@ -293,7 +297,7 @@ watch(tasks, (list) => {
   }
 });
 
-const ACTIVE_STATUSES = ['pending', 'loading', 'mixing', 'rendering'];
+const ACTIVE_STATUSES = ['pending', 'loading', 'mixing', 'saving', 'rendering'];
 const POLL_ACTIVE_MS = 300;
 const POLL_IDLE_MS = 2000;
 
@@ -349,6 +353,7 @@ function describeStatus(status: TaskStatus): string {
     case 'pending': return t('status.pending');
     case 'loading': return t('status.loading');
     case 'mixing': return t('status.mixing');
+    case 'saving': return t('status.saving');
     case 'rendering': {
       const progressDisplay = status.progress;
       return t('status.rendering', {
@@ -365,12 +370,35 @@ function describeStatus(status: TaskStatus): string {
 
 const logOpen = ref(false), logTask = ref<Task | null>(null);
 
-async function showInFolder(path: string) {
-  try { await invoke('show_in_folder', { path }); } catch (e) { toastError(e); }
+/* A desktop build reveals the file in the file manager. The Android backend has no
+   such command and a finished task's output is a MediaStore URI, so there the same
+   gesture opens the video (or the gallery) instead of reporting a missing command. */
+async function showInFolder(output: string) {
+  try {
+    await invoke('show_in_folder', { path: output });
+    return;
+  } catch {
+    /* fall through */
+  }
+  try {
+    await invoke('view_video', { uri: output });
+  } catch (e) {
+    toastError(e);
+  }
 }
 
 async function showFolder() {
-  try { await invoke('show_folder', { path: getOutputPathArg() }); } catch (e) { toastError(e); }
+  try {
+    await invoke('show_folder', { path: getOutputPathArg() });
+    return;
+  } catch {
+    /* fall through */
+  }
+  try {
+    await invoke('view_video', { uri: null });
+  } catch (e) {
+    toastError(e);
+  }
 }
 
 function showOutput(task: Task) {
@@ -446,7 +474,7 @@ function showOutput(task: Task) {
           <div class="task-controls">
             <mdui-icon-pause class="control-glyph"></mdui-icon-pause>
             <mdui-tooltip
-              v-if="['loading', 'mixing', 'rendering', 'pending'].includes(task.status.type)"
+              v-if="['loading', 'mixing', 'saving', 'rendering', 'pending'].includes(task.status.type)"
               :content="t('cancel')">
               <mdui-button-icon class="control-action" @click="invoke('cancel_task', { id: task.id })">
                 <mdui-icon-cancel></mdui-icon-cancel>
@@ -497,7 +525,7 @@ $task-card-bg: #222;
 .tasks-container {
   display: flex;
   flex-direction: column;
-  height: 100vh;
+  height: 100%;
   width: 100%;
   max-width: 960px;
   margin: 0 auto;

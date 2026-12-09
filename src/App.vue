@@ -10,6 +10,7 @@ en:
   skip-to-content: Skip to content
   main-nav: Main navigation
   main-content: Main content
+  batch-render-short: Batch
 
 zh-CN:
   render: 渲染
@@ -22,6 +23,7 @@ zh-CN:
   skip-to-content: 跳到主要内容
   main-nav: 主导航
   main-content: 主要内容
+  batch-render-short: 批量
 
 </i18n>
 
@@ -76,6 +78,18 @@ const navItems = [
   { key: 'setting', icon: 'mdui-icon-settings--outlined', activeIcon: 'mdui-icon-settings' },
   { key: 'about', icon: 'mdui-icon-info--outlined', activeIcon: 'mdui-icon-info' },
 ];
+
+/**
+ * The bottom bar shows the label of the selected destination only, and on a
+ * phone each destination is ~68px wide. "Batch Render" wraps onto a second line
+ * that the bar's fixed 5rem height clips, so the longest destination takes a
+ * shorter label there. The rail keeps the full label.
+ */
+const shortNavLabels: Record<string, string> = { 'batch-render': 'batch-render-short' };
+function navLabel(key: string) {
+  const short = shortNavLabels[key];
+  return t(short ?? key);
+}
 
 const navigateTo = (name: string) => {
   router.push({ name });
@@ -348,7 +362,7 @@ const backgroundStyle = computed(() => {
         :aria-current="route.name === item.key ? 'page' : undefined"
         :aria-label="t(item.key)"
         @keydown="onNavKey($event, item.key)">
-        {{ t(item.key) }}
+        {{ navLabel(item.key) }}
         <span slot="icon" class="rail-icon"><component :is="item.icon" /></span>
         <span slot="active-icon" class="rail-icon"><component :is="item.activeIcon" /></span>
       </mdui-navigation-bar-item>
@@ -608,8 +622,31 @@ mdui-navigation-bar-item:focus-visible {
    offset all of them by the view's own origin. */
 .route-view {
   width: 100%;
+  /* A definite height for the view roots (`height: 100%`), so they stop at the
+     area `mdui-layout-main` leaves between the system status bar and the bottom
+     destination bar instead of reaching past both. */
+  height: 100%;
   min-height: 100%;
   animation: route-enter var(--app-motion-duration-spatial-default) var(--app-motion-spring-spatial-default, var(--mdui-motion-easing-emphasized-decelerate)) backwards;
+}
+
+/* Android runs edge-to-edge: the webview is drawn under the system status bar and
+   the gesture/navigation inset. Pad the layout by the safe areas so the first row
+   of every page starts below the status bar and the rail clears landscape cutouts.
+   The bottom inset is handled together with the navigation bar below, which is
+   where the bar's own content has to stay clear of the gesture area. */
+mdui-layout {
+  padding-top: env(safe-area-inset-top);
+  padding-left: env(safe-area-inset-left);
+  padding-right: env(safe-area-inset-right);
+}
+
+/* Grow the bottom bar by the gesture inset and keep its destinations in the
+   original 5rem band above it. `mdui-layout-main` is padded by this measured
+   height automatically, so views no longer reserve the bar themselves. */
+mdui-navigation-bar {
+  height: calc(5rem + env(safe-area-inset-bottom));
+  padding-bottom: env(safe-area-inset-bottom);
 }
 
 @keyframes route-enter {

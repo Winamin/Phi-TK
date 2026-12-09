@@ -63,6 +63,7 @@
     play: Play
 
     render-started: Rendering has started!
+    saving-to-gallery: Saving to the gallery…
     see-tasks: See tasks
     next-chart: Render Next Chart
     duration: Elapsed
@@ -134,6 +135,7 @@
     play: 游玩
 
     render-started: 视频开始渲染了！
+    saving-to-gallery: 正在保存到相册…
     see-tasks: 查看任务列表
     next-chart: 渲染下一个谱面
     duration: 耗时
@@ -151,7 +153,7 @@ import { watch } from 'vue';
 import { invoke } from '@tauri-apps/api/core';
 import { getOutputPathArg } from './outputPath';
 import { convertFileSrc } from '@tauri-apps/api/core';
-import { toastError, toast, anyFilter, isString, validateFields } from './common';
+import { toastError, toast, isString, validateFields } from './common';
 import type { ChartInfo, FileDropEvent, Task } from './model';
 import ConfigView from './components/ConfigView.vue';
 import ChartLoadingPreview from './components/ChartLoadingPreview.vue';
@@ -160,7 +162,7 @@ import MdSlider from './components/md/MdSlider.vue';
 import MdSwitch from './components/md/MdSwitch.vue';
 import moment from 'moment';
 import * as dialog from '@tauri-apps/plugin-dialog';
-import * as shell from '@tauri-apps/plugin-shell';
+import { importChart, pickChartFiles } from './chart-files';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import gsap from 'gsap';
 import { prefersReducedMotion } from './a11y';
@@ -181,9 +183,17 @@ onUnmounted(() => {
   unlistenFns.length = 0;
 });
 
-if (!(await invoke('is_the_only_instance'))) {
-  await dialog.message(t('already-running'));
-  await invoke('exit_program');
+/* Single-instance guard. It is desktop-only backend state, so a backend without
+   the command (the Android one) must fall through rather than reject this setup:
+   a rejection here leaves the Suspense fallback on screen forever and the first
+   page never appears. */
+try {
+  if (!(await invoke<boolean>('is_the_only_instance'))) {
+    await dialog.message(t('already-running'));
+    await invoke('exit_program');
+  }
+} catch {
+  /* No single-instance guard on this backend — one process per app. */
 }
 
 const router = useRouter();
@@ -205,19 +215,11 @@ async function chooseChart(folder?: boolean) {
   if (choosingChart.value) return;
   choosingChart.value = true;
   try {
-    let file = folder
-      ? await dialog.open({ directory: true })
-      : await dialog.open({
-          filters: [
-            {
-              name: t('choose.filter-name'),
-              extensions: ['zip', 'pez'],
-            },
-            anyFilter(),
-          ],
-        });
-    if (!file) return;
-    await loadChart(file as string);
+    const picked = await pickChartFiles(!!folder, !folder);
+    if (!picked.length) return;
+    await loadChart(picked[0]);
+  } catch (e) {
+    toastError(e);
   } finally {
     choosingChart.value = false;
   }
@@ -226,12 +228,15 @@ async function chooseChart(folder?: boolean) {
 async function loadChart(file: string) {
   try {
     parsingChart.value = true;
-    chartPath = file;
-    renderCover.value = null;
+    /* `import_chart` resolves a picked URI to a real path (and copies it on Android);
+       everything after this point — covers, render, history — needs that path. */
+    const imported = await importChart(file);
+    chartPath = imported.path;
+    setRenderCover(null);
     clearChartIllustration();
-    chartInfo.value = (await invoke('parse_chart', { path: file })) as ChartInfo;
-    loadChartIllustration(file, chartInfo.value.illustration);
-    rememberChart(chartInfo.value, file);
+    chartInfo.value = imported.info;
+    loadChartIllustration(imported.path, chartInfo.value.illustration);
+    rememberChart(chartInfo.value, imported.path);
     aspectWidth.value = String(chartInfo.value.aspectRatio);
     aspectHeight.value = '1.0';
     for (let asp of [
@@ -303,12 +308,6 @@ watch([aspectWidth, aspectHeight], () => {
 
 async function postRender() {
   try {
-    if (!(await invoke('test_ffmpeg'))) {
-      await dialog.message(t('ffmpeg-not-found'));
-      await invoke('open_app_folder');
-      await shell.open('https://github.com/BtbN/FFmpeg-Builds/releases');
-      return false;
-    }
     let params = await buildParams();
     if (!params) return false;
     const outputPath = getOutputPathArg();
@@ -350,6 +349,29 @@ const renderMsg = ref(''),
   renderProgress = ref<number>(),
   renderDuration = ref<number>();
 const renderCover = ref<string | null>(null);
+/* Illustrations come back as bytes, so they are painted through blob URLs. Those have
+   to be handed back explicitly; `renderCover` may also hold an `asset://` URL (a task's
+   cover file), which is why the release below only touches `blob:`. */
+const coverUrls = new Set<string>();
+
+function releaseCover(url: string | null | undefined) {
+  if (!url || !url.startsWith('blob:')) return;
+  URL.revokeObjectURL(url);
+  coverUrls.delete(url);
+}
+
+function setRenderCover(url: string | null) {
+  if (renderCover.value !== url) releaseCover(renderCover.value);
+  renderCover.value = url;
+}
+
+/** The backend returns the illustration's bytes; an object URL paints them. */
+async function coverUrlFor(path: string, illustration: string) {
+  const data = await invoke<ArrayBuffer | number[]>('load_chart_illustration', { path, illustration });
+  const url = URL.createObjectURL(new Blob([new Uint8Array(data as ArrayBuffer)]));
+  coverUrls.add(url);
+  return url;
+}
 let coverPollInterval: ReturnType<typeof setInterval> | null = null;
 track(listen('render-msg', (msg) => (renderMsg.value = msg.payload as string)));
 track(
@@ -368,26 +390,46 @@ track(
 // time now lands on the render surface instead.
 track(listen('render-done', (msg) => (renderDuration.value = Math.round(msg.payload as number))));
 
-async function fetchRenderCover() {
+/* The backend's render events are desktop-only; on Android the task list is the only
+   source of truth, so the same poll that picks up the cover also feeds progress,
+   the status line and the final duration. Whichever of the two arrives first wins. */
+async function pollRenderTask() {
   try {
     const tasks = await invoke<Task[]>('get_tasks');
-    if (tasks && tasks.length > 0) {
-      const task = tasks.find((t) => t.path === chartPath);
-      if (task?.cover) {
-        renderCover.value = task.cover;
-        // The cover never changes once resolved — no reason to keep hitting the backend.
-        stopCoverPolling();
-      }
+    const task = tasks?.find((t) => t.path === chartPath);
+    if (!task) return;
+
+    if (task.cover && !renderCover.value) setRenderCover(convertFileSrc(task.cover));
+
+    const status = task.status;
+    if (status.type === 'rendering') {
+      renderProgress.value = status.progress * 100;
+      renderMsg.value = t('render-status', {
+        progress: (status.progress * 100).toFixed(2),
+        fps: status.encoder_fps || status.fps,
+        estimate: moment.duration(status.estimate, 'seconds').humanize(true, { ss: 1 }),
+      });
+      return;
     }
+    if (status.type === 'saving') {
+      renderProgress.value = 100;
+      renderMsg.value = t('saving-to-gallery');
+      return;
+    }
+    if (status.type === 'done') {
+      renderProgress.value = 100;
+      renderDuration.value = Math.round(status.duration);
+    }
+    stopCoverPolling();
   } catch (e) {
-    console.error('Failed to fetch render cover:', e);
+    console.error('Failed to poll render task:', e);
   }
 }
 
 function startCoverPolling() {
   stopCoverPolling();
-  fetchRenderCover();
-  coverPollInterval = setInterval(fetchRenderCover, 700);
+  pollRenderTask();
+  coverPollInterval = setInterval(pollRenderTask, 700);
 }
 
 function stopCoverPolling() {
@@ -547,9 +589,12 @@ async function loadChartIllustration(path: string, illustration?: string) {
   const request = illustrationRequest;
   illustrationLoading.value = true;
   try {
-    const cover = await invoke<string>('load_chart_illustration', { path, illustration });
-    if (disposed || request !== illustrationRequest) return;
-    renderCover.value = cover;
+    const cover = await coverUrlFor(path, illustration);
+    if (disposed || request !== illustrationRequest) {
+      releaseCover(cover);
+      return;
+    }
+    setRenderCover(cover);
   } catch (e) {
     if (!disposed && request === illustrationRequest) {
       console.error('Failed to load chart illustration:', e);
@@ -560,7 +605,10 @@ async function loadChartIllustration(path: string, illustration?: string) {
   }
 }
 
-onUnmounted(clearChartIllustration);
+onUnmounted(() => {
+  clearChartIllustration();
+  for (const url of [...coverUrls]) releaseCover(url);
+});
 
 /** The dim slider stores 0–1 but reads better as a percentage on the handle label. */
 const dimLabel = (value: number) => `${Math.round(value * 100)}%`;
@@ -585,7 +633,7 @@ function resetAndGoChoose() {
   stepIndex.value = 1;
   chartInfo.value = undefined;
   chartPath = '';
-  renderCover.value = null;
+  setRenderCover(null);
   clearChartIllustration();
 }
 
@@ -670,6 +718,7 @@ function rememberChart(info: ChartInfo | undefined, path: string) {
 function forgetChart(path: string) {
   menuPath.value = null;
   recentCharts.value = recentCharts.value.filter((x) => x.path !== path);
+  releaseCover(covers.get(path));
   covers.delete(path);
   lostCharts.delete(path);
   persistRecent();
@@ -677,23 +726,39 @@ function forgetChart(path: string) {
 }
 
 /**
- * Resolves a chart's illustration through the backend's cache and stores the
- * resulting file URL. Failures are silent: a chart with no illustration is
- * legitimate, and one that is gone is reported by `checkHistory`, not here.
+ * Resolves a chart's illustration and stores it as a blob URL. Failures are silent:
+ * a chart with no illustration is legitimate, and one that is gone is reported by
+ * `checkHistory`, not here.
  */
 async function ensureCover(entry: RecentChart) {
   if (!entry.illustration || covers.has(entry.path) || coverInflight.has(entry.path)) return;
   coverInflight.add(entry.path);
   try {
-    const cached = await invoke<string>('load_chart_illustration', {
-      path: entry.path,
-      illustration: entry.illustration,
-    });
-    if (!disposed) covers.set(entry.path, convertFileSrc(cached));
+    const url = await coverUrlFor(entry.path, entry.illustration);
+    if (!disposed) covers.set(entry.path, url);
+    else releaseCover(url);
   } catch {
     /* No illustration, or the path disappeared — `checkHistory` decides. */
   } finally {
     coverInflight.delete(entry.path);
+  }
+}
+
+/* `chart_exists` is desktop-only. Where the backend does not offer it the probe is
+   skipped for the rest of the session, so entries are never painted as lost just
+   because the command is missing. */
+let existenceProbe = true;
+
+async function chartExists(path: string) {
+  if (!existenceProbe) return true;
+  try {
+    return await invoke<boolean>('chart_exists', { path });
+  } catch (e) {
+    if (String(e).includes('not found')) {
+      existenceProbe = false;
+      return true;
+    }
+    return false;
   }
 }
 
@@ -705,11 +770,7 @@ async function ensureCover(entry: RecentChart) {
 async function checkHistory() {
   await Promise.all(
     recentCharts.value.map(async (entry) => {
-      try {
-        if (!(await invoke<boolean>('chart_exists', { path: entry.path }))) lostCharts.add(entry.path);
-      } catch {
-        lostCharts.add(entry.path);
-      }
+      if (!(await chartExists(entry.path))) lostCharts.add(entry.path);
     }),
   );
   warmDeck();
@@ -1084,7 +1145,7 @@ function aspectText(width: string, height: string) {
                 <ChartLoadingPreview
                   ref="previewRef"
                   :chart-info="chartInfo"
-                  :cover-url="renderCover ? convertFileSrc(renderCover) : null"
+                  :cover-url="renderCover"
                   :aspect="tryParseAspect()"
                   :loading="illustrationLoading" />
               </div>
@@ -1100,7 +1161,7 @@ function aspectText(width: string, height: string) {
           <div v-else-if="step === 'render' && chartInfo" class="render-body">
             <div class="render-hero">
               <div class="render-cover">
-                <img v-if="renderCover" :src="convertFileSrc(renderCover)" class="cover-img" alt="" />
+                <img v-if="renderCover" :src="renderCover" class="cover-img" alt="" />
                 <div v-else class="cover-placeholder">
                   <mdui-icon-music-note--outlined class="cover-icon"></mdui-icon-music-note--outlined>
                 </div>
@@ -1256,7 +1317,7 @@ function aspectText(width: string, height: string) {
   position: relative;
   display: flex;
   flex-direction: column;
-  height: 100vh;
+  height: 100%;
   width: 100%;
   overflow: hidden;
 }
@@ -2353,13 +2414,10 @@ function aspectText(width: string, height: string) {
     grid-template-columns: 1fr;
   }
   .history-layer {
-    /* `<mdui-navigation-bar>` is `position: fixed; height: 5rem` and the main area
-       keeps its full height behind it, so a footer pinned to the bottom of the
-       content area lands underneath the bar. Reserve the bar's height here. */
-    padding: 12px 12px calc(12px + 5rem);
+    padding: 12px;
   }
   .choose-stage {
-    padding: 8px 8px calc(32px + 5rem);
+    padding: 8px 8px 32px;
   }
   .history-grid {
     grid-template-columns: repeat(auto-fill, minmax(120px, 1fr));

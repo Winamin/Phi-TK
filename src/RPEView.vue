@@ -124,7 +124,7 @@ onMounted(() => {
 .rpe-container {
   padding: 24px;
   width: 100%;
-  height: 100vh;
+  height: 100%;
   max-width: 1100px;
   margin: 0 auto;
   display: flex;

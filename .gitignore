@@ -17,4 +17,5 @@ dist/
 
 target/
 Phi-TK-android-arm64.apk
+Phi-TK-android-arm64.apk.idsig
 Phi-TK-android-arm64.apk.sha256

@@ -9,6 +9,7 @@ en:
   clear-list: Clear All
   clear-done: Clear Completed
   start-render: Start Render
+  start-render-compact: Render
   stop-render: Stop
   retry-failed: Retry Failed
   bulk-edit: Bulk Edit
@@ -88,6 +89,7 @@ zh-CN:
   clear-list: 清空全部
   clear-done: 清除已完成
   start-render: 开始渲染
+  start-render-compact: 渲染
   stop-render: 停止渲染
   retry-failed: 重试失败项
   bulk-edit: 批量编辑
@@ -162,13 +164,14 @@ zh-CN:
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
-import { convertFileSrc, invoke } from '@tauri-apps/api/core';
+import { invoke } from '@tauri-apps/api/core';
 import { getOutputPathArg } from './outputPath';
-import { open } from '@tauri-apps/plugin-dialog';
+import { importChart, pickChartFiles } from './chart-files';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import moment from 'moment';
 
 import { toast, toastError } from './common';
+import { useWindowSize } from './window-size';
 import type { ChartInfo, RenderConfig } from './model';
 import ConfigView from '@/components/ConfigView.vue';
 import ChartLoadingPreview from '@/components/ChartLoadingPreview.vue';
@@ -178,6 +181,7 @@ import MdSwitch from '@/components/md/MdSwitch.vue';
 import MdTextField from '@/components/md/MdTextField.vue';
 
 const { t } = useI18n();
+const { isCompact } = useWindowSize();
 
 interface BatchChart {
   id: string;
@@ -290,12 +294,33 @@ async function previewChart(id: string) {
 }
 
 /*
- * The Rust Vulkan encoder is constant-QP and H.264-only.  Batch rendering
- * reuses the exact same existing controls as ConfigView; these helpers only
- * normalize the RenderConfig the backend actually consumes (no new fields or
- * UI options).
+ * The Android backend encodes through MediaCodec: it picks the encoder
+ * automatically, bitrate control is always CBR and only H.264 / HEVC exist.
+ * Batch rendering reuses the exact same existing controls as ConfigView;
+ * these helpers only normalize the RenderConfig the backend actually
+ * consumes (no new fields or UI options).
  */
-const VULKAN_CODEC = 'h264';
+const DEFAULT_BITRATE = '8M';
+
+/**
+ * Map any saved config onto what MediaCodec can do: known codecs only, CBR,
+ * and a bitrate in the form the backend parses.
+ */
+function normalizeRenderConfig(cfg: RenderConfig): RenderConfig {
+  const videoCodec = cfg.videoCodec === 'hevc' ? 'hevc' : 'h264';
+  const savedBitrate = (cfg.bitrate || '').trim();
+  const legacyQuality =
+    (cfg.bitrateControl || '').toUpperCase() === 'CRF' || !parseBitrateBps(savedBitrate);
+  const bitrate = legacyQuality ? DEFAULT_BITRATE : savedBitrate;
+  return {
+    ...cfg,
+    videoCodec,
+    encoder: 'auto',
+    hardwareAccel: true,
+    bitrateControl: 'CBR',
+    bitrate,
+  };
+}
 
 function parseBitrateBps(raw: string): number | null {
   const s = raw.trim().toLowerCase().replace(/\s+/g, '');
@@ -319,40 +344,6 @@ function parseBitrateBps(raw: string): number | null {
   return Number.isFinite(n) && n > 0 ? n * mult : null;
 }
 
-/** Keep in sync with `encoder_qp()` in src-tauri/src/render.rs. */
-function resolveVulkanQp(control: string, bitrate: string, width: number, height: number, fps: number): number {
-  if (control.toUpperCase() === 'CBR') {
-    const bps = parseBitrateBps(bitrate);
-    if (!bps) return 28;
-    const bpp = bps / Math.max(width * height * Math.max(fps, 1), 1);
-    return Math.min(51, Math.max(1, Math.round(28 - 6 * Math.log2(bpp / 0.04))));
-  }
-  const raw = bitrate.trim();
-  const crf = Number(raw);
-  return Math.min(51, Math.max(1, Math.round(raw && Number.isFinite(crf) ? crf : 28)));
-}
-
-/**
- * Map the existing Encoder / Video Codec / Hardware Acceleration / Bitrate
- * controls onto the Rust Vulkan encoder's parameters before queueing a task.
- */
-function normalizeRenderConfig(cfg: RenderConfig): RenderConfig {
-  const videoCodec = cfg.videoCodec || VULKAN_CODEC;
-  // Keep the user's encoder choice: "vulkan" also selects ffmpeg's
-  // hevc_vulkan/av1_vulkan encoders for non-H.264 codecs.  The backend gates
-  // only the Rust (H.264-only) encoder by codec.
-  const encoder = cfg.encoder || 'auto';
-  const bitrateControl = (cfg.bitrateControl || 'CRF').toUpperCase() === 'CBR' ? 'CBR' : 'CRF';
-  const bitrate = (cfg.bitrate || '28').trim();
-  const [width, height] = cfg.resolution?.length === 2 ? cfg.resolution : [1920, 1080];
-  const vulkanEligible =
-    cfg.hardwareAccel !== false && videoCodec === VULKAN_CODEC && (encoder === 'auto' || encoder === 'vulkan');
-  const normalizedBitrate = vulkanEligible && bitrateControl === 'CRF'
-    ? String(resolveVulkanQp(bitrateControl, bitrate, width, height, cfg.fps || 60))
-    : bitrate;
-  return { ...cfg, videoCodec, encoder, bitrateControl, bitrate: normalizedBitrate };
-}
-
 function loadDefaultConfig(): RenderConfig {
   const saved = localStorage.getItem('defaultRenderConfig');
   if (saved) {
@@ -365,8 +356,8 @@ function loadDefaultConfig(): RenderConfig {
     resolution: [1920, 1080], ffmpegPreset: 'medium', endingLength: -2.0,
     disableLoading: true, chartDebug: false, flidX: false, chartRatio: 1,
     bufferSize: 256, fps: 60, hardwareAccel: true, videoCodec: 'h264',
-    encoder: 'auto', bitrateControl: 'CRF', bitrate: '28', targetAudio: 48000,
-    video: false, audioBit: undefined, audioFormat: 'flac', background: false,
+    encoder: 'auto', bitrateControl: 'CBR', bitrate: '8M', targetAudio: 48000,
+    video: false, audioBit: undefined, audioFormat: 'aac', background: false,
     aggressive: false, challengeColor: 'golden', challengeRank: 45,
     disableEffect: false, doubleHint: true, fxaa: false, noteScale: 1,
     particle: true, playerAvatar: null, playerName: '', playerRks: 15,
@@ -385,8 +376,8 @@ function saveDefaultConfig(config: RenderConfig) {
   toast(t('config-saved'), 'success');
 }
 
-// Declared after the helpers it uses so normalizeRenderConfig()'s VULKAN_CODEC
-// is initialized before the saved config is read.
+// Declared after the helpers it uses so the saved config is read through
+// normalizeRenderConfig() once it is defined.
 const defaultConfig = ref<RenderConfig>(loadDefaultConfig());
 
 async function getPresets() {
@@ -410,9 +401,8 @@ async function addFiles() {
   if (isAddingFiles.value) return;
   isAddingFiles.value = true;
   try {
-    const files = await open({ multiple: true, filters: [{ name: t('chart-file'), extensions: ['zip', 'json', 'pez'] }] });
-    if (!files) return;
-    const paths = (Array.isArray(files) ? files : [files]).map((f) => typeof f === 'string' ? f : (f as any).path);
+    const paths = await pickChartFiles(false, true);
+    if (!paths.length) return;
     await processNewPaths(paths);
   } catch { toast(t('add-files-failed'), 'error'); }
   finally { isAddingFiles.value = false; }
@@ -422,9 +412,10 @@ async function addFolder() {
   if (isAddingFolder.value) return;
   isAddingFolder.value = true;
   try {
-    const folder = await open({ directory: true });
-    if (!folder) return;
-    const folderPath = typeof folder === 'string' ? folder : (folder as any).path;
+    /* The native picker copies the whole tree into app storage on Android, so the
+       path it returns is one `list_chart_files` can walk. */
+    const [folderPath] = await pickChartFiles(true);
+    if (!folderPath) return;
     const files = (await invoke('list_chart_files', { path: folderPath })) as string[];
     if (!files?.length) return toast(t('no-charts-found'), 'warning');
     const valid = files.filter((f) => ['.json', '.zip', '.pez'].includes(f.toLowerCase().slice(f.lastIndexOf('.'))));
@@ -434,20 +425,30 @@ async function addFolder() {
 }
 
 /**
- * Illustrations are staged through the same backend command `RenderView`/`TasksView` use:
- * the file is extracted from the archive into the app cache, and that plain path is what
- * `convertFileSrc` can serve to the webview.
+ * Illustrations come back from the backend as raw bytes and are painted through blob
+ * URLs, so every one of them has to be released when its card goes away.
  *
- * They live in their own map rather than on the chart record: that keeps a few thousand
- * cache URLs out of the persisted JSON and out of the deep watcher, and — because only
- * the rows on screen ever ask for one — opening a 2000-chart library no longer fires 2000
- * IPC calls, 2000 cache writes and 2000 image decodes for cards nobody is looking at.
+ * They live in their own map rather than on the chart record: that keeps thousands of
+ * URLs out of the persisted JSON and out of the deep watcher, and — because only the
+ * rows on screen ever ask for one — opening a 2000-chart library no longer fires 2000
+ * IPC calls and 2000 image decodes for cards nobody is looking at.
  */
 const covers = reactive(new Map<string, string>());
 const coverInflight = new Set<string>();
 const coverQueue: string[] = [];
 const COVER_CONCURRENCY = 3;
 let coverBusy = 0;
+
+function releaseCover(url: string | undefined) {
+  if (url?.startsWith('blob:')) URL.revokeObjectURL(url);
+}
+
+async function coverUrlFor(chart: BatchChart) {
+  const illustration = chart.chartInfo?.illustration;
+  if (!illustration) return null;
+  const data = await invoke<ArrayBuffer | number[]>('load_chart_illustration', { path: chart.path, illustration });
+  return URL.createObjectURL(new Blob([new Uint8Array(data as ArrayBuffer)]));
+}
 
 const chartsById = computed(() => new Map(charts.value.map((c) => [c.id, c])));
 
@@ -458,8 +459,12 @@ function pumpCovers() {
     if (!chart?.chartInfo?.illustration) { coverInflight.delete(id); continue; }
     coverBusy++;
     coverInflight.add(id);
-    invoke<string>('load_chart_illustration', { path: chart.path, illustration: chart.chartInfo.illustration })
-      .then((path) => { if (!covers.has(id)) covers.set(id, convertFileSrc(path)); })
+    coverUrlFor(chart)
+      .then((url) => {
+        if (!url) return;
+        if (covers.has(id)) releaseCover(url);
+        else covers.set(id, url);
+      })
       .catch((e) => console.error('Failed to load chart illustration:', e))
       .finally(() => {
         coverBusy--;
@@ -485,12 +490,24 @@ async function addChart(path: string) {
   const placeholder: BatchChart = { id: generateId(), path, name: t('adding-charts'), level: '...', charter: '...', status: 'pending', selected: true };
   const idx = charts.value.push(placeholder) - 1;
   try {
-    const info = (await invoke('parse_chart', { path })) as ChartInfo;
+    /* `import_chart` resolves a picked URI to a reopenable path; the card has to store
+       that one, or a render queued later would point at a URI that is already gone. */
+    const imported = await importChart(path);
+    const info = imported.info;
     let aW = String(info.aspectRatio), aH = '1.0';
     for (const asp of [[16, 9], [4, 3], [8, 5], [3, 2]]) {
       if (Math.abs(asp[0] / asp[1] - info.aspectRatio) < 1e-4) { aW = String(asp[0]); aH = String(asp[1]); break; }
     }
-    charts.value[idx] = { ...placeholder, name: info.name, level: info.level, charter: info.charter, chartInfo: info, aspectWidth: aW, aspectHeight: aH };
+    charts.value[idx] = {
+      ...placeholder,
+      path: imported.path,
+      name: info.name,
+      level: info.level,
+      charter: info.charter,
+      chartInfo: info,
+      aspectWidth: aW,
+      aspectHeight: aH,
+    };
   } catch (e: any) {
     let msg = t('invalid-chart-file');
     if (e.message?.includes('as zip archive')) msg = t('file-type-error', { message: 'Not a ZIP archive' });
@@ -526,6 +543,7 @@ async function clearList() {
   if (!charts.value.length) return;
   if (!(await askConfirm(t('clear-list') + '?'))) return;
   charts.value = [];
+  for (const url of covers.values()) releaseCover(url);
   covers.clear();
 }
 
@@ -548,7 +566,6 @@ function removeChart(id: string) {
 }
 
 async function buildRenderParams() {
-  if (!(await invoke('test_ffmpeg'))) throw new Error(t('ffmpeg-not-found'));
   let cfg = selectedPreset.value === 'default' ? defaultConfig.value : ((await invoke('get_presets')) as any)[selectedPreset.value];
   if (!cfg) cfg = defaultConfig.value;
   if (!cfg.resolution) throw new Error('Resolution missing');
@@ -600,6 +617,7 @@ function removeRendered(id: string) {
   const index = charts.value.findIndex((c) => c.id === id);
   if (index < 0) return;
   charts.value.splice(index, 1);
+  releaseCover(covers.get(id));
   covers.delete(id);
   if (editingChartId.value === id) closeEditDialog();
 }
@@ -617,6 +635,10 @@ const filteredCharts = computed(() => {
    around the viewport plus two rows of margin and reserves the rest of the height on a
    spacer. Cards are square, so a row is exactly one card tall. */
 const CARD_MIN_WIDTH = 160;
+/* Phones drop to smaller tiles: at 160px only two columns fit on a phone, and
+   the covers then stretch well past 160px, which is what made them oversized.
+   The CSS track mirrors this value in the `bp.compact` block. */
+const CARD_MIN_WIDTH_COMPACT = 120;
 const OVERSCAN_ROWS = 2;
 
 const gridScrollRef = ref<HTMLElement>();
@@ -624,11 +646,15 @@ const gridWidth = ref(0);
 const gridHeight = ref(0);
 const gridScrollTop = ref(0);
 
+/** The sheet's track minimum for the current window size class. */
+const cardMinWidth = computed(() => (isCompact.value ? CARD_MIN_WIDTH_COMPACT : CARD_MIN_WIDTH));
+
 /**
- * `repeat(auto-fill, minmax(160px, 1fr))` resolves to exactly this many columns, so the
- * windowing maths below and the CSS track have to agree on the 160px minimum.
+ * `repeat(auto-fill, minmax(<cardMinWidth>px, 1fr))` resolves to exactly this many
+ * columns, so the windowing maths below and the CSS track have to agree on the
+ * minimum the current size class uses.
  */
-const gridColumns = computed(() => Math.max(1, Math.floor(gridWidth.value / CARD_MIN_WIDTH)));
+const gridColumns = computed(() => Math.max(1, Math.floor(gridWidth.value / cardMinWidth.value)));
 const rowHeight = computed(() => (gridWidth.value ? gridWidth.value / gridColumns.value : 0));
 const gridRows = computed(() => Math.ceil(filteredCharts.value.length / gridColumns.value));
 const gridSpan = computed(() => gridRows.value * rowHeight.value);
@@ -709,6 +735,8 @@ onUnmounted(() => {
   disposed = true;
   unlistenFns.forEach((fn) => fn());
   unlistenFns.length = 0;
+  for (const url of covers.values()) releaseCover(url);
+  covers.clear();
   window.removeEventListener('pointerdown', onWindowPointerDown);
   window.removeEventListener('resize', measurePanel);
 });
@@ -1159,7 +1187,7 @@ function onHoldCoverChange(e: Event) {
           class="split-main"
           :variant="isRenderingQueue ? 'tonal' : 'filled'"
           @click="isRenderingQueue ? stopRender() : startRender()">
-          <span>{{ isRenderingQueue ? t('stop-render') : `${t('start-render')} (${selectedCount})` }}</span>
+          <span>{{ isRenderingQueue ? t('stop-render') : `${t(isCompact ? 'start-render-compact' : 'start-render')} (${selectedCount})` }}</span>
           <mdui-icon-stop v-if="isRenderingQueue" class="render-icon" aria-hidden="true"></mdui-icon-stop>
           <mdui-icon-play-arrow v-else class="render-icon" aria-hidden="true"></mdui-icon-play-arrow>
         </mdui-button>
@@ -1329,7 +1357,7 @@ function onHoldCoverChange(e: Event) {
   position: relative;
   display: flex;
   flex-direction: column;
-  height: 100vh;
+  height: 100%;
   width: 100%;
   padding: 20px;
   box-sizing: border-box;
@@ -1399,7 +1427,9 @@ function onHoldCoverChange(e: Event) {
   height: 100%;
 }
 
-.split-main { padding-inline: 20px; }
+/* mdui's own button already pads its label; a host padding on top only made the
+   split wider than the footer can afford next to the search field. */
+.split-main { padding-inline: 0; }
 
 .split-caret {
   min-width: 44px;
@@ -1942,8 +1972,6 @@ function onHoldCoverChange(e: Event) {
 /* ===== Responsive ===== */
 @include bp.below-expanded {
   .batch-layout { padding: 12px; }
-  .batch-footer { flex-wrap: wrap; }
-  .search-wrap { flex: 1 1 100%; }
 
   /* Stacked, the scene takes the top band and the controls sit under it. */
   .panel-body { flex-direction: column; }
@@ -1958,5 +1986,32 @@ function onHoldCoverChange(e: Event) {
   }
 
   .dock-status { display: none; }
+}
+
+/* Phone: the sheet keeps its smaller tiles, and the footer stays on one line.
+   `mdui-layout-main` already ends above the bottom navigation bar (mdui pads it
+   by the bar's measured height), so this view only tightens its own padding. */
+@include bp.compact {
+  .batch-layout {
+    padding: 12px;
+  }
+  .batch-footer {
+    flex-wrap: nowrap;
+  }
+  .search-wrap {
+    flex: 1 1 auto;
+    min-width: 0;
+  }
+  .render-split {
+    flex-shrink: 0;
+  }
+  /* The stop button already states that the queue is running; on a phone the
+     chip would squeeze the search field to nothing. */
+  .rendering-chip {
+    display: none;
+  }
+  .grid-window {
+    grid-template-columns: repeat(auto-fill, minmax(120px, 1fr));
+  }
 }
 </style>

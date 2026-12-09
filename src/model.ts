@@ -24,6 +24,9 @@ export type TaskStatus =
       type: 'mixing';
     }
   | {
+      type: 'saving';
+    }
+  | {
       type: 'rendering';
       progress: number;
       fps: number;

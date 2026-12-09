@@ -7,14 +7,7 @@ en:
   resolution-invalid: 'Enter a valid resolution with positive integer dimensions, e.g. 3440x1440'
   resolution-desc: Presets cover common sizes; pick Custom to type your own
   fps-desc: Higher frame rates look smoother and make larger files
-  encoder-select-desc: Auto prefers a hardware encoder
-  ffmpeg-preset-desc: Slower presets squeeze more quality out of the same size
-  video-format-desc: MP4 plays anywhere; MOV suits multichannel audio
-  bitrate-control-desc: CRF holds quality, CBR holds the bitrate
   bitrate-desc: Lower values look better and weigh more
-  audio-format-desc: FLAC is lossless, WAV uncompressed, the rest are lossy
-  audio-bit-depth-desc: Only applies to WAV
-  target_audio-desc: Match the source rate to skip resampling
   chart_ratio-desc: Scales the chart to fit the frame
   note-speed-factor-desc: Higher speed spreads notes further apart
   respack-desc: Read from the game folder; refresh to rescan
@@ -22,7 +15,6 @@ en:
   render-list-desc: Elements drawn into the video
   player-avatar-desc: Shown on the result screen
   challenge-rank-desc: 1 to 4, as in the game
-  ffmpeg-thread-desc: Runs encoding on more threads, at a cost to CPU
   double-hint-desc: Highlights notes that are hit together
   disable-particle-desc: Skips particle effects
   disable-effect-desc: Skips judgement effects
@@ -32,29 +24,13 @@ en:
   chart_debug-desc: Shows debug information on the frame
   flid_x-desc: Mirrors the chart horizontally
   hand-split-desc: Splits notes by hand
-  ffmpeg-preset: Preset
-  video-codec: Encoder
-  encoder-select: Hardware Encoder
-  encoder-auto: Auto
-  encoder-nvenc: NVIDIA NVENC
-  encoder-qsv: Intel QSV
-  encoder-amf: AMD AMF
-  encoder-vulkan: Vulkan
-  encoder-dx12: DirectX 12
-  encoder-dx12-hint: 此 ffmpeg 构建只带 hevc_d3d12va；若所选编码格式没有对应的 DX12 编码器，会自动回退到 HEVC
-  encoder-cpu: CPU Software
+  video-codec: Video Codec
   fps: FPS
-  hw-accel: Hardware Acceleration
-  hw-accel-tips: Improve speed, slightly reduce quality
   fxaa: FXAA
   fxaa-tips: Causes blur, not recommended
   sample-count: Sample Count
   sample-count-off: Off (1x)
-  bitrate-control: Bitrate Control
   bitrate: Bitrate (kbps)
-  ffmpeg-thread: Thread Optimization
-  video-format: Video Format
-  video-format-flac-error: Not available with FLAC audio
   player-avatar: Avatar
   player-name: Name
   player-rks: RKS
@@ -73,15 +49,12 @@ en:
   disable-effect: No Effects
   volume-music: Music Volume
   volume-sfx: SFX Volume
-  audio-format: Audio Format
-  audio-bit-depth: Bit Depth
   ending-length: Ending Duration
   disable-loading: Skip Loading
   disable-loading-tips: May have issues
   chart_debug: Debug Mode
   chart_ratio: Chart Scale
   buffer_size: Buffer Size
-  target_audio: Sample Rate
   combo: COMBO Text
   watermark: Watermark
   flid_x: Mirror
@@ -119,11 +92,9 @@ en:
 
   group:
     resolution-fps: Resolution & Frame Rate
-    encoder: 'Encoder & Format'
     bitrate: Bitrate
     performance: 'Performance & quality'
     volume: Volume
-    audio-format: Audio Format
     chart-scale: Chart Scale & Note Speed
     text-ending: Text & Ending
     respack: Resource Pack
@@ -140,14 +111,7 @@ zh-CN:
   resolution-custom-label: 自定义分辨率
   resolution-desc: 预设覆盖常见尺寸，选「自定义」可手动输入
   fps-desc: 帧率越高越流畅，文件也越大
-  encoder-select-desc: 自动会优先使用硬件编码
-  ffmpeg-preset-desc: 越慢的预设，同体积下画质越好
-  video-format-desc: MP4 兼容性最好，MOV 更适合多声道
-  bitrate-control-desc: CRF 恒定质量，CBR 恒定码率
   bitrate-desc: 数值越低画质越好，文件也越大
-  audio-format-desc: FLAC 无损、WAV 未压缩，其余为有损
-  audio-bit-depth-desc: 仅在 WAV 格式下生效
-  target_audio-desc: 与源音频采样率一致可避免重采样
   chart_ratio-desc: 缩放谱面以适配画面
   note-speed-factor-desc: 流速越高，音符在画面上越分散
   respack-desc: 从游戏目录读取，刷新可重新扫描
@@ -155,7 +119,6 @@ zh-CN:
   render-list-desc: 勾选后该元素会画进视频
   player-avatar-desc: 会显示在结算画面中
   challenge-rank-desc: 与游戏内一致，1 到 4
-  ffmpeg-thread-desc: 多线程并行编码，会占用更多 CPU
   double-hint-desc: 双押时高亮对应的音符
   disable-particle-desc: 不渲染粒子特效
   disable-effect-desc: 不渲染判定特效
@@ -165,29 +128,13 @@ zh-CN:
   chart_debug-desc: 在画面上显示调试信息
   flid_x-desc: 左右翻转谱面
   hand-split-desc: 按手序拆分音符
-  ffmpeg-preset: 编码预设
-  video-codec: 编码器
-  encoder-select: 硬件编码器
-  encoder-auto: 自动选择
-  encoder-nvenc: NVIDIA NVENC
-  encoder-qsv: Intel QSV
-  encoder-amf: AMD AMF
-  encoder-vulkan: Vulkan
-  encoder-dx12: DirectX 12
-  encoder-dx12-hint: This ffmpeg build only ships hevc_d3d12va; if the selected codec has no DX12 encoder, it falls back to HEVC
-  encoder-cpu: CPU 软编码
+  video-codec: 视频编码格式
   fps: 帧率
-  hw-accel: 硬件加速
-  hw-accel-tips: 提升速度，略微降低质量
   fxaa: FXAA 抗锯齿
   fxaa-tips: 会导致画面模糊
   sample-count: 采样数
   sample-count-off: 关闭
-  bitrate-control: 码率控制
   bitrate: 码率（kbps）
-  ffmpeg-thread: 线程优化
-  video-format: 视频格式
-  video-format-flac-error: FLAC 音频下不可用
   player-avatar: 头像
   player-name: 名称
   player-rks: RKS
@@ -206,15 +153,12 @@ zh-CN:
   disable-effect: 禁用特效
   volume-music: 音乐音量
   volume-sfx: 音效音量
-  audio-format: 音频格式
-  audio-bit-depth: 位深度
   ending-length: 结算时长
   disable-loading: 渲染时跳过加载
   disable-loading-tips: 跳过加载界面
   chart_debug: 调试模式
   chart_ratio: 谱面缩放
   buffer_size: 缓冲区
-  target_audio: 采样率
   combo: COMBO 文本
   watermark: 水印
   flid_x: 镜像
@@ -252,11 +196,9 @@ zh-CN:
 
   group:
     resolution-fps: 分辨率与帧率
-    encoder: 编码器与格式
     bitrate: 码率
     performance: 性能与画质
     volume: 音量
-    audio-format: 音频格式
     chart-scale: 谱面缩放与流速
     text-ending: 文本与结算
     respack: 资源包
@@ -298,43 +240,10 @@ const RESOLUTIONS = [
   { value: '7680x4320', title: '7680x4320 (8K)' },
 ];
 
-const FFMPEG_PRESETS = [
-  { value: 'veryfast', title: 'VeryFast' },
-  { value: 'faster', title: 'Faster' },
-  { value: 'fast', title: 'Fast' },
-  { value: 'medium', title: 'Medium' },
-  { value: 'slow', title: 'Slow' },
-  { value: 'slower', title: 'Slower' },
-  { value: 'veryslow', title: 'VerySlow' },
-];
-
-const VIDEO_FORMAT = [
-  { value: 'mp4', title: 'MP4' },
-  { value: 'mov', title: 'MOV' },
-];
 const VIDEO_CODECS = [
   { value: 'h264', title: 'H.264' },
   { value: 'hevc', title: 'HEVC' },
-  { value: 'av1', title: 'AV1' },
 ];
-const ENCODERS = computed(() => [
-  { value: 'auto', title: t('encoder-auto') },
-  { value: 'nvenc', title: t('encoder-nvenc') },
-  { value: 'qsv', title: t('encoder-qsv') },
-  { value: 'amf', title: t('encoder-amf') },
-  { value: 'vulkan', title: t('encoder-vulkan') },
-  { value: 'dx12', title: t('encoder-dx12') },
-  { value: 'cpu', title: t('encoder-cpu') },
-]);
-const AUDIO_FORMATS = [
-  { value: 'flac', title: 'FLAC' },
-  { value: 'mp3', title: 'MP3' },
-  { value: 'aac', title: 'AAC' },
-  { value: 'opus', title: 'Opus' },
-  { value: 'wav', title: 'WAV' },
-];
-const AUDIO_BITS = [16, 24, 32];
-const SAMPLE_RATES = [44100, 48000, 96000, 192000, 384000];
 const STD_CHALLENGE_COLORS = ['white', 'green', 'blue', 'red', 'golden', 'rainbow'];
 
 const form = ref<HTMLFormElement>();
@@ -436,6 +345,8 @@ function cardDepth(key: string) {
   };
 }
 
+/* Used only before the pane has been measured; after that the sheet is exactly
+   as wide as the pane allows. */
 const CARD_MIN_WIDTH = 420;
 /* A form is read, not scanned: past this the sheet only stretches its own fields
    and the two groups per row drift apart. */
@@ -461,7 +372,13 @@ const PEEK_DURATION = '180ms';                   // answers inside the slow spri
 const TAB_STAGGER = 45;                          // ms between one sheet's name and the next
 
 /** The fan's rim takes its own slice of the pane; the front sheet fills the rest. */
-const cardWidth = computed(() => Math.max(CARD_MIN_WIDTH, Math.min(paneWidth.value - FAN_GUTTER, CARD_MAX_WIDTH)));
+const cardWidth = computed(() => {
+  if (!paneWidth.value) return CARD_MIN_WIDTH;
+  /* The sheet never asks for more than the pane has: a minimum wider than the
+     pane pushed the card past the page's trailing edge, and the page clipped it
+     (a phone window, or a medium window with the vertical rail beside it). */
+  return Math.min(paneWidth.value - FAN_GUTTER, CARD_MAX_WIDTH);
+});
 
 const stackEl = ref<HTMLElement>();
 
@@ -667,17 +584,11 @@ async function updateMsaaSupport() {
 }
 updateMsaaSupport();
 const videoCodec = ref('h264');
-const encoder = ref('auto');
-const ffmpegPreset = ref('medium');
-
-const bitrateControl = ref('CRF');
-const bitrate = ref('28');
-const hwAccel = ref(true);
+/* The Android backend encodes through MediaCodec: there is no encoder switch, the
+   container is fixed to MP4/AAC and the target bitrate is always CBR. These controls
+   are therefore not exposed; the config keeps the values the backend understands. */
+const bitrate = ref('8M');
 const fxaa = ref(false);
-const ffmpegThread = ref(false);
-const audioFormat = ref('flac');
-const audioBit = ref<number | undefined>(undefined);
-const targetAudio = ref(48000);
 const volumeMusic = ref(1);
 const volumeSfx = ref(1);
 const bufferSize = ref(256);
@@ -719,21 +630,6 @@ const avatarUrl = computed(() => {
   }
 });
 
-const videoFormat = ref('mp4');
-const video = ref(false);
-watch([audioFormat, video], ([newAudio, newVideo]) => {
-  if (newAudio === 'flac' && newVideo) {
-    video.value = false;
-    videoFormat.value = 'mp4';
-    toast(t('video-format-flac-error'), 'error');
-  }
-});
-watch(videoFormat, (val) => {
-  video.value = val === 'mov';
-});
-
-const VULKAN_CODEC = 'h264';
-
 function parseBitrateBps(raw: string): number | null {
   const s = raw.trim().toLowerCase().replace(/\s+/g, '');
   if (!s) return null;
@@ -756,84 +652,18 @@ function parseBitrateBps(raw: string): number | null {
   return Number.isFinite(n) && n > 0 ? n * mult : null;
 }
 
-/** Keep in sync with `encoder_qp()` in src-tauri/src/render.rs. */
-function resolveVulkanQp(control: string, bitrate: string, width: number, height: number, fps: number): number {
-  if (control.toUpperCase() === 'CBR') {
-    const bps = parseBitrateBps(bitrate);
-    if (!bps) return 28;
-    const bpp = bps / Math.max(width * height * Math.max(fps, 1), 1);
-    return Math.min(51, Math.max(1, Math.round(28 - 6 * Math.log2(bpp / 0.04))));
-  }
-  const raw = bitrate.trim();
-  const crf = Number(raw);
-  return Math.min(51, Math.max(1, Math.round(raw && Number.isFinite(crf) ? crf : 28)));
-}
-
-const vulkanEligible = computed(
-  () =>
-    hwAccel.value &&
-    ((videoCodec.value === VULKAN_CODEC && (encoder.value === 'auto' || encoder.value === 'vulkan')) || (videoCodec.value === 'av1' && encoder.value === 'vulkan')),
-);
-
-const vulkanControls = computed(() => hwAccel.value && encoder.value === 'vulkan');
-// The built-in H.264 session supports constant QP only. AV1 and ffmpeg HEVC support CBR.
-const vulkanQpOnly = computed(() => vulkanControls.value && videoCodec.value === VULKAN_CODEC);
-const bitrateControls = computed(() => [
-  // Keep CRF as the stored value for compatibility with existing presets and the backend.
-  { value: 'CRF', title: vulkanControls.value ? 'QP' : 'CRF' },
-  ...(!vulkanQpOnly.value ? [{ value: 'CBR', title: 'CBR' }] : []),
-]);
-const bitrateLabel = computed(() => (bitrateControl.value === 'CBR' ? t('bitrate') : vulkanControls.value ? 'QP' : 'CRF'));
-const qualityMin = computed(() => (vulkanControls.value ? 1 : 0));
-const qualityMax = computed(() => (!vulkanControls.value && videoCodec.value === 'av1' ? 63 : 51));
-
-// Display CBR in kbps, while keeping the ffmpeg-compatible value in RenderConfig.
+/* The Android encoder is CBR only: the field shows kbps, while RenderConfig keeps
+   the ffmpeg-compatible `8000k` form. */
 const bitrateInput = computed({
   get: () => {
-    if (bitrateControl.value !== 'CBR') return bitrate.value;
     const bps = parseBitrateBps(bitrate.value);
     return bps === null ? '' : String(bps / 1000);
   },
   set: (value: string | number) => {
     const raw = String(value).trim();
-    bitrate.value = bitrateControl.value === 'CBR' && raw ? `${raw}k` : raw;
+    bitrate.value = raw ? `${raw}k` : raw;
   },
 });
-
-function setBitrateControl(value: unknown) {
-  const next = value === 'CBR' && !vulkanQpOnly.value ? 'CBR' : 'CRF';
-  if (next === bitrateControl.value) return;
-  const [width, height] = resolutionDimensions.value ?? [1920, 1080];
-  const pixels = Math.max(width * height * Math.max(Number(fps.value) || 60, 1), 1);
-  if (next === 'CBR') {
-    const raw = bitrate.value.trim();
-    const quality = raw && Number.isFinite(Number(raw)) ? Number(raw) : 28;
-    // Inverse of the backend's bitrate-to-QP estimate; this is an initial bitrate,
-    // not a guarantee that different encoders will produce equivalent quality.
-    const kbps = (pixels * 0.04 * 2 ** ((28 - quality) / 6)) / 1000;
-    bitrate.value = `${Math.max(1, Math.round(kbps))}k`;
-  } else {
-    const bps = parseBitrateBps(bitrate.value);
-    const quality = bps === null ? 28 : Math.round(28 - 6 * Math.log2(bps / pixels / 0.04));
-    bitrate.value = String(Math.min(qualityMax.value, Math.max(qualityMin.value, quality)));
-  }
-  bitrateControl.value = next;
-}
-
-watch(vulkanQpOnly, (qpOnly) => {
-  if (qpOnly) setBitrateControl('CRF');
-});
-
-/** Normalize the existing encoder controls into the values the backend reads. */
-function resolveEncoderParams(width: number, height: number) {
-  const storedControl = bitrateControl.value.toUpperCase() === 'CBR' ? 'CBR' : 'CRF';
-  const control = vulkanQpOnly.value ? 'CRF' : storedControl;
-  const value =
-    (vulkanEligible.value || vulkanControls.value) && control === 'CRF'
-      ? String(resolveVulkanQp(storedControl, bitrate.value, width, height, parseInt(fps.value) || 60))
-      : bitrate.value.trim();
-  return { encoder: encoder.value, bitrateControl: control, bitrate: value };
-}
 
 const pctLabel = (value: number) => `${Math.round(value * 100)}%`;
 const numLabel = (value: number) => value.toFixed(2);
@@ -886,12 +716,12 @@ const DEFAULT_PRESET: Preset = {
     hardwareAccel: true,
     videoCodec: 'h264',
     encoder: 'auto',
-    bitrateControl: 'CRF',
-    bitrate: '28',
+    bitrateControl: 'CBR',
+    bitrate: '8M',
     targetAudio: 48000,
     video: false,
     audioBit: undefined,
-    audioFormat: 'flac',
+    audioFormat: 'aac',
     background: false,
     aggressive: false,
     challengeColor: 'golden',
@@ -976,10 +806,9 @@ async function buildConfig(): Promise<RenderConfig | null> {
     return null;
   }
   const [w, h] = dimensions;
-  const encoderParams = resolveEncoderParams(w, h);
   return {
     resolution: [w, h],
-    ffmpegPreset: ffmpegPreset.value || 'medium',
+    ffmpegPreset: 'medium',
     endingLength: parseFloat(endingLength.value),
     disableLoading: disableLoading.value,
     chartDebug: chartDebug.value,
@@ -987,18 +816,20 @@ async function buildConfig(): Promise<RenderConfig | null> {
     chartRatio: chartRatio.value,
     bufferSize: bufferSize.value,
     fps: parseInt(fps.value),
-    hardwareAccel: hwAccel.value,
+    /* Fixed by the Android backend: MediaCodec picks the encoder, the muxer is
+       MP4/AAC and the audio sample rate is normalized to 48 kHz. */
+    hardwareAccel: true,
     videoCodec: videoCodec.value,
-    encoder: encoderParams.encoder,
-    bitrateControl: encoderParams.bitrateControl,
-    bitrate: encoderParams.bitrate,
-    targetAudio: targetAudio.value,
+    encoder: 'auto',
+    bitrateControl: 'CBR',
+    bitrate: bitrate.value.trim(),
+    targetAudio: 48000,
     background: background.value,
     handSplit: handSplit.value,
     noteSpeedFactor: noteSpeedFactor.value,
-    video: video.value,
-    audioBit: audioFormat.value === 'wav' ? audioBit.value : undefined,
-    audioFormat: audioFormat.value,
+    video: false,
+    audioBit: undefined,
+    audioFormat: 'aac',
     bar: bar.value,
     aggressive: aggressive.value,
     challengeColor: STD_CHALLENGE_COLORS[challengeColors.value.indexOf(challengeColor.value)],
@@ -1018,7 +849,7 @@ async function buildConfig(): Promise<RenderConfig | null> {
     volumeSfx: volumeSfx.value,
     combo: combo.value,
     watermark: watermark.value,
-    ffmpegThread: ffmpegThread.value,
+    ffmpegThread: false,
     scoreAmin: scoreAmin.value,
     uiLine: render.value.includes(renderList.value[0]),
     uiScore: render.value.includes(renderList.value[1]),
@@ -1035,7 +866,6 @@ async function buildConfig(): Promise<RenderConfig | null> {
 function applyConfig(c: RenderConfig) {
   resolution.value = c.resolution.join('x');
   customResolution.value = !RESOLUTIONS.some((item) => item.value === resolution.value);
-  ffmpegPreset.value = c.ffmpegPreset || 'medium';
   endingLength.value = String(c.endingLength);
   disableLoading.value = c.disableLoading;
   chartDebug.value = c.chartDebug;
@@ -1043,20 +873,13 @@ function applyConfig(c: RenderConfig) {
   chartRatio.value = c.chartRatio;
   bufferSize.value = c.bufferSize;
   fps.value = String(c.fps);
-  hwAccel.value = c.hardwareAccel;
-  videoCodec.value = c.videoCodec || VULKAN_CODEC;
-  encoder.value = c.encoder || 'auto';
-  bitrateControl.value = (c.bitrateControl || 'CRF').toUpperCase() === 'CBR' ? 'CBR' : 'CRF';
-  bitrate.value = c.bitrate || (bitrateControl.value === 'CBR' ? '5000k' : '28');
-  // Normalize legacy Vulkan H.264 CBR presets using the same estimate as the backend.
-  if (vulkanQpOnly.value) setBitrateControl('CRF');
-  targetAudio.value = c.targetAudio;
+  videoCodec.value = c.videoCodec === 'hevc' ? 'hevc' : 'h264';
+  /* The backend normalizes every preset to CBR; a CRF-era value was rewritten to
+     8M there, so show the same bitrate the render will actually use. */
+  bitrate.value = (c.bitrateControl || '').toUpperCase() === 'CRF' || !c.bitrate ? '8M' : c.bitrate;
   background.value = c.background ?? false;
   handSplit.value = c.handSplit ?? false;
   noteSpeedFactor.value = c.noteSpeedFactor;
-  video.value = c.video;
-  audioFormat.value = c.audioFormat || 'flac';
-  audioBit.value = c.audioBit;
   aggressive.value = c.aggressive;
   challengeColor.value = challengeColors.value[STD_CHALLENGE_COLORS.indexOf(c.challengeColor)];
   challengeRank.value = String(c.challengeRank);
@@ -1076,7 +899,6 @@ function applyConfig(c: RenderConfig) {
   watermark.value = c.watermark;
   bar.value = c.bar ?? false;
   scoreAmin.value = c.scoreAmin;
-  ffmpegThread.value = c.ffmpegThread ?? false;
   render.value = [];
   const list = renderList.value;
   if ((c.uiLine ?? true) && list[0]) render.value.push(list[0]);
@@ -1256,47 +1078,25 @@ async function replacePreset() {
               </section>
 
               <section class="settings-section">
-                <h2 class="section-title">{{ t('group.encoder') }}</h2>
+                <h2 class="section-title">{{ t('video-codec') }}</h2>
                 <div class="setting-line">
                   <span class="line-label">{{ t('video-codec') }}</span>
                   <MdSelect v-model="videoCodec" variant="outlined" :items="VIDEO_CODECS" :label="t('video-codec')" />
-                </div>
-                <div class="setting-line is-child">
-                  <span class="line-label">{{ t('encoder-select') }}</span>
-                  <MdSelect v-model="encoder" variant="outlined" :items="ENCODERS" :label="t('encoder-select')" />
-                  <span class="line-desc">{{ t('encoder-select-desc') }}</span>
-                </div>
-                <p v-if="encoder === 'dx12'" class="line-desc">{{ t('encoder-dx12-hint') }}</p>
-                <div class="setting-line is-child">
-                  <span class="line-label">{{ t('ffmpeg-preset') }}</span>
-                  <MdSelect v-model="ffmpegPreset" variant="outlined" :items="FFMPEG_PRESETS" :label="t('ffmpeg-preset')" />
-                  <span class="line-desc">{{ t('ffmpeg-preset-desc') }}</span>
-                </div>
-                <div class="setting-line">
-                  <span class="line-label">{{ t('video-format') }}</span>
-                  <MdSelect v-model="videoFormat" variant="outlined" :items="VIDEO_FORMAT" :label="t('video-format')" />
-                  <span class="line-desc">{{ t('video-format-desc') }}</span>
                 </div>
               </section>
 
               <section class="settings-section">
                 <h2 class="section-title">{{ t('group.bitrate') }}</h2>
                 <div class="setting-line">
-                  <span class="line-label">{{ t('bitrate-control') }}</span>
-                  <MdSelect :model-value="bitrateControl" variant="outlined" :items="bitrateControls" :label="t('bitrate-control')" @update:model-value="setBitrateControl" />
-                  <span class="line-desc">{{ t('bitrate-control-desc') }}</span>
-                </div>
-                <div class="setting-line is-child">
-                  <span class="line-label">{{ bitrateLabel }}</span>
+                  <span class="line-label">{{ t('bitrate') }}</span>
                   <MdTextField
                     v-model="bitrateInput"
                     variant="outlined"
                     type="number"
-                    :inputmode="bitrateControl === 'CBR' ? 'decimal' : 'numeric'"
-                    :label="bitrateLabel"
-                    :min="bitrateControl === 'CBR' ? 0.001 : qualityMin"
-                    :max="bitrateControl === 'CBR' ? undefined : qualityMax"
-                    :step="bitrateControl === 'CBR' ? 'any' : 1"
+                    inputmode="decimal"
+                    :label="t('bitrate')"
+                    :min="200"
+                    step="any"
                     required />
                   <span class="line-desc">{{ t('bitrate-desc') }}</span>
                 </div>
@@ -1307,11 +1107,13 @@ async function replacePreset() {
                 <div class="setting-line">
                   <span class="line-label">{{ t('sample-count') }}</span>
                   <MdSelect v-model="sampleCount" variant="outlined" :items="msaaItems" :label="t('sample-count')" />
-                  <TipSwitch v-model="hwAccel" :label="t('hw-accel')" :tooltip="t('hw-accel-tips')" />
+                </div>
+                <div class="setting-line">
+                  <span class="line-label">{{ t('buffer_size') }}</span>
+                  <MdTextField :model-value="String(bufferSize)" @update:model-value="bufferSize = Number($event)" variant="outlined" inputmode="numeric" :label="t('buffer_size')" class="line-num" />
                 </div>
                 <div class="switch-grid">
                   <TipSwitch v-model="fxaa" :label="t('fxaa')" :desc="t('fxaa-tips')" />
-                  <TipSwitch v-model="ffmpegThread" :label="t('ffmpeg-thread')" :desc="t('ffmpeg-thread-desc')" />
                 </div>
               </section>
             </div>
@@ -1346,29 +1148,6 @@ async function replacePreset() {
                     <span class="line-value">{{ pctLabel(volumeSfx) }}</span>
                 </div>
                   <MdSlider v-model="volumeSfx" class="line-slider" :min="0" :max="2" :step="0.01" :labelFormatter="pctLabel" :label="t('volume-sfx')" />
-                </div>
-              </section>
-
-              <section class="settings-section">
-                <h2 class="section-title">{{ t('group.audio-format') }}</h2>
-                <div class="setting-line">
-                  <span class="line-label">{{ t('audio-format') }}</span>
-                  <MdSelect v-model="audioFormat" variant="outlined" :items="AUDIO_FORMATS" :label="t('audio-format')" />
-                  <span class="line-desc">{{ t('audio-format-desc') }}</span>
-                </div>
-                <div class="setting-line is-child">
-                  <span class="line-label">{{ t('audio-bit-depth') }}</span>
-                  <MdSelect v-model="audioBit" variant="outlined" :items="AUDIO_BITS" :label="t('audio-bit-depth')" :disabled="audioFormat !== 'wav'" />
-                  <span class="line-desc">{{ t('audio-bit-depth-desc') }}</span>
-                </div>
-                <div class="setting-line is-child">
-                  <span class="line-label">{{ t('target_audio') }}</span>
-                  <MdSelect v-model="targetAudio" variant="outlined" :items="SAMPLE_RATES" :label="t('target_audio')" />
-                  <span class="line-desc">{{ t('target_audio-desc') }}</span>
-                </div>
-                <div class="setting-line">
-                  <span class="line-label">{{ t('buffer_size') }}</span>
-                  <MdTextField :model-value="String(bufferSize)" @update:model-value="bufferSize = Number($event)" variant="outlined" inputmode="numeric" :label="t('buffer_size')" class="line-num" />
                 </div>
               </section>
             </div>
@@ -2269,11 +2048,25 @@ html[lang='en'] .settings-section {
 }
 
 @include bp.compact {
-  /* The rail keeps its pills but gives up height and padding: at phone width the
-     pane needs the room more than the labels do, and a full 56px row would push
-     the last destination out of the rail. */
+  /* A fixed side rail would eat most of a phone-width window, so the rail
+     becomes a horizontal scroller above the pane: the same pills, laid out in
+     one row, still with the shared indicator travelling between them. */
+  .config-root {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr);
+  }
   .config-rail {
+    flex-direction: row;
+    align-items: center;
+    width: 100%;
+    min-width: 0;
     padding: 8px;
+    overflow-x: auto;
+    overflow-y: hidden;
+  }
+  .rail-list {
+    grid-auto-flow: column;
+    margin: 0;
   }
   .rail-item {
     min-height: 44px;
