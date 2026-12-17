@@ -45,6 +45,8 @@ en:
   encoder-cpu: CPU Software
   fps: FPS
   hw-accel: Hardware Acceleration
+  multi-gpu: Multi-GPU rendering
+  multi-gpu-tips: Use multiple GPUs to render a single chart faster
   hw-accel-tips: Improve speed, slightly reduce quality
   fxaa: FXAA
   fxaa-tips: Causes blur, not recommended
@@ -178,6 +180,8 @@ zh-CN:
   encoder-cpu: CPU 软编码
   fps: 帧率
   hw-accel: 硬件加速
+  multi-gpu: 多卡渲染
+  multi-gpu-tips: 调用多张显卡以提升单谱面渲染速度
   hw-accel-tips: 提升速度，略微降低质量
   fxaa: FXAA 抗锯齿
   fxaa-tips: 会导致画面模糊
@@ -673,6 +677,7 @@ const ffmpegPreset = ref('medium');
 const bitrateControl = ref('CRF');
 const bitrate = ref('28');
 const hwAccel = ref(true);
+const multiGpu = ref(false);
 const fxaa = ref(false);
 const ffmpegThread = ref(false);
 const audioFormat = ref('flac');
@@ -884,6 +889,7 @@ const DEFAULT_PRESET: Preset = {
     bufferSize: 256,
     fps: 60,
     hardwareAccel: true,
+    multiGpu: false,
     videoCodec: 'h264',
     encoder: 'auto',
     bitrateControl: 'CRF',
@@ -988,6 +994,7 @@ async function buildConfig(): Promise<RenderConfig | null> {
     bufferSize: bufferSize.value,
     fps: parseInt(fps.value),
     hardwareAccel: hwAccel.value,
+    multiGpu: multiGpu.value,
     videoCodec: videoCodec.value,
     encoder: encoderParams.encoder,
     bitrateControl: encoderParams.bitrateControl,
@@ -1044,6 +1051,7 @@ function applyConfig(c: RenderConfig) {
   bufferSize.value = c.bufferSize;
   fps.value = String(c.fps);
   hwAccel.value = c.hardwareAccel;
+  multiGpu.value = c.multiGpu ?? false;
   videoCodec.value = c.videoCodec || VULKAN_CODEC;
   encoder.value = c.encoder || 'auto';
   bitrateControl.value = (c.bitrateControl || 'CRF').toUpperCase() === 'CBR' ? 'CBR' : 'CRF';
@@ -1310,6 +1318,7 @@ async function replacePreset() {
                   <TipSwitch v-model="hwAccel" :label="t('hw-accel')" :tooltip="t('hw-accel-tips')" />
                 </div>
                 <div class="switch-grid">
+                  <TipSwitch v-model="multiGpu" :label="t('multi-gpu')" :tooltip="t('multi-gpu-tips')" />
                   <TipSwitch v-model="fxaa" :label="t('fxaa')" :desc="t('fxaa-tips')" />
                   <TipSwitch v-model="ffmpegThread" :label="t('ffmpeg-thread')" :desc="t('ffmpeg-thread-desc')" />
                 </div>

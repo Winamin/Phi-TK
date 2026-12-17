@@ -79,6 +79,8 @@ en:
         render: Scene render
         yuv: YUV convert
         nv12: NV12 copy
+        gpu0: GPU 0 busy
+        gpu1: GPU 1 busy
 
 zh-CN:
   log:
@@ -160,6 +162,8 @@ zh-CN:
         render: 场景渲染
         yuv: YUV 转换
         nv12: NV12 拷贝
+        gpu0: GPU 0 忙碌
+        gpu1: GPU 1 忙碌
 
 </i18n>
 
@@ -485,7 +489,7 @@ function buildInsights(lines: LogLine[]): LogInsights {
     firstMatch(lines, /Video Pipeline Avg FPS:\s*([\d.]+)/i) ??
     firstMatch(lines, /prpr avg fps:\s*([\d.]+)/i) ??
     firstMatch(lines, /End-to-End Avg FPS:\s*([\d.]+)/i);
-  const averageFps = avgFpsMatch ? Number(avgFpsMatch[1]) : null;
+  let averageFps: number | null = avgFpsMatch ? Number(avgFpsMatch[1]) : null;
 
   const progress: ProgressSample[] = [];
   let previousFrames = 0;
@@ -509,10 +513,20 @@ function buildInsights(lines: LogLine[]): LogInsights {
     previousFrames = frames;
   }
 
+  // Multi-GPU commits whole segments from two devices; the coordinator emits
+  // the same `Rendering:` progress lines as the single-GPU loop, so the loop
+  // above already captured them.
   let totalFrames = progress.length ? progress[progress.length - 1].total : null;
   if (totalFrames == null) {
-    const framesMatch = firstMatch(lines, /Video Pipeline Avg FPS:.*?\((\d+) frames/);
+    const framesMatch =
+      firstMatch(lines, /Video Pipeline Avg FPS:.*?\((\d+) frames/) ??
+      firstMatch(lines, /^Multi-GPU: completed (\d+) frames/);
     if (framesMatch) totalFrames = Number(framesMatch[1]);
+  }
+  if (averageFps == null && totalFrames != null) {
+    const finished = firstMatch(lines, /^Multi-GPU: segment rendering finished in ([\d.]+)s/);
+    const seconds = finished ? Number(finished[1]) : null;
+    if (seconds != null && seconds > 0) averageFps = Math.round(totalFrames / seconds);
   }
 
   const stages: StageTime[] = [];
@@ -542,6 +556,20 @@ function buildInsights(lines: LogLine[]): LogInsights {
         key: STAGE_KEYS[label] ?? null,
         label,
         seconds: Number(stage[2]),
+        group: 'render',
+      });
+    }
+  }
+
+  // Multi-GPU time breakdown: each device's busy time from the coordinator's
+  // final report (the parent log carries no per-stage worker profile).
+  for (const line of lines) {
+    if (!/^Multi-GPU: segment rendering finished/.test(line.text)) continue;
+    for (const part of line.text.matchAll(/GPU (\d) \d+ frames, busy ([\d.]+)s/g)) {
+      stages.push({
+        key: `gpu${part[1]}`,
+        label: `GPU ${part[1]} busy`,
+        seconds: Number(part[2]),
         group: 'render',
       });
     }

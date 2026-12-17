@@ -13,6 +13,15 @@ export interface ChartInfo {
   HoldPartialCover: boolean;
 }
 
+export interface TaskDeviceProgress {
+  name: string;
+  fps: number;
+  /** Frames this device has contributed so far. */
+  frames: number;
+  /** Frames allotted to this device for the run (its own progress bar span). */
+  assigned: number;
+}
+
 export type TaskStatus =
   | {
       type: 'pending';
@@ -29,6 +38,8 @@ export type TaskStatus =
       fps: number;
       encoder_fps: number;
       estimate: number;
+      multi_gpu: boolean;
+      devices: TaskDeviceProgress[];
     }
   | {
       type: 'done';
@@ -68,6 +79,7 @@ export interface RenderConfig {
   background: boolean;
   fps: number;
   hardwareAccel: boolean;
+  multiGpu?: boolean;
   videoCodec: string;
   bitrateControl: string;
   bitrate: string;

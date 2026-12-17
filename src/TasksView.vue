@@ -7,6 +7,7 @@ en:
     loading: Loading…
     mixing: Mixing…
     rendering: "Exporting { fps } FPS · estimated to end { estimate }"
+    rendering-multi: "Multi-GPU exporting { fps } FPS · estimated to end { estimate }"
     done: Done, took { duration }
     canceled: Canceled
     failed: Failed
@@ -31,6 +32,11 @@ en:
   detail:
     progress: Progress
 
+  multi-gpu:
+    label: Multi-GPU
+    devices: GPU contributions
+    contribution: "{ progress } · { fps } FPS"
+
 zh-CN:
   empty: 空空如也
 
@@ -39,6 +45,7 @@ zh-CN:
     loading: 加载中…
     mixing: 混音中…
     rendering: "导出中 { fps } FPS · 预计 { estimate } 结束"
+    rendering-multi: "多卡导出中 { fps } FPS · 预计 { estimate } 结束"
     done: 已完成，耗时总时间 { duration }
     canceled: 已取消
     failed: 失败
@@ -62,6 +69,11 @@ zh-CN:
 
   detail:
     progress: 进度
+
+  multi-gpu:
+    label: 多卡渲染
+    devices: 各显卡贡献
+    contribution: "{ progress } · { fps } FPS"
 
 </i18n>
 
@@ -172,6 +184,26 @@ const springs = new Map<number, HeadSpring>();
 const displayed = ref<Record<number, number>>({});
 const phaseClock = ref(0);
 
+/*
+ * Per-GPU bars: the backend reports each device's own contributed frames and
+ * its allotted span. A poll re-anchors `base`; between polls the head advances
+ * at fps / assigned per second, so a bar takes exactly the time its GPU still
+ * needs for its remaining assigned frames.
+ */
+interface DeviceClock {
+  base: number;
+  at: number;
+  rate: number;
+}
+
+const deviceClocks = new Map<string, DeviceClock>();
+const deviceSprings = new Map<string, HeadSpring>();
+const deviceDisplayed = ref<Record<string, number>>({});
+
+function deviceKey(taskId: number, index: number): string {
+  return `${taskId}:${index}`;
+}
+
 const motionQuery = window.matchMedia('(prefers-reduced-motion: reduce)');
 const reducedMotion = ref(motionQuery.matches);
 
@@ -180,6 +212,19 @@ function displayProgress(task: Task): number {
   const current = displayed.value[task.id];
   if (current !== undefined) return current;
   return task.status.type === 'rendering' ? task.status.progress : 0;
+}
+
+/** A GPU's contributed frames as a fraction of its own allotted span. */
+function deviceFraction(device: RenderDevice): number {
+  return device.assigned > 0 ? clampProgress(device.frames / device.assigned) : 0;
+}
+
+/** Animated head value for one GPU bar; falls back to the polled value. */
+function deviceProgressValue(task: Task, index: number): number {
+  const current = deviceDisplayed.value[deviceKey(task.id, index)];
+  if (current !== undefined) return current;
+  const device = gpuDevices(task.status)[index];
+  return device ? deviceFraction(device) : 0;
 }
 
 /** Phase of the travelling wave, 0–1 over one wavelength per second. */
@@ -234,12 +279,29 @@ function stepFrame(now: number) {
   phaseClock.value = now;
   let rendering = false;
   for (const task of tasks.value ?? []) {
-    if (task.status.type !== 'rendering') continue;
+    const status = task.status;
+    if (status.type !== 'rendering') continue;
     rendering = true;
+
     const spring = springs.get(task.id);
-    if (!spring) continue;
-    stepSpring(spring, dt);
-    displayed.value[task.id] = spring.value;
+    if (spring) {
+      stepSpring(spring, dt);
+      displayed.value[task.id] = spring.value;
+    }
+
+    if (status.multi_gpu) {
+      const devices = status.devices ?? [];
+      devices.forEach((_, index) => {
+        const key = deviceKey(task.id, index);
+        const clock = deviceClocks.get(key);
+        const deviceSpring = deviceSprings.get(key);
+        if (!clock || !deviceSpring) return;
+        const elapsed = Math.max(0, now - clock.at) / 1000;
+        deviceSpring.target = clampProgress(clock.base + clock.rate * elapsed);
+        stepSpring(deviceSpring, dt);
+        deviceDisplayed.value[key] = deviceSpring.value;
+      });
+    }
   }
   if (!rendering || reducedMotion.value) return;
   frameRequest = requestAnimationFrame(stepFrame);
@@ -248,10 +310,13 @@ function stepFrame(now: number) {
 /** Adopts each polled progress value as the springs' new target. */
 function syncSprings() {
   const renderingIds = new Set<number>();
+  const liveDeviceKeys = new Set<string>();
+  const now = performance.now();
   for (const task of tasks.value ?? []) {
-    if (task.status.type !== 'rendering') continue;
+    const status = task.status;
+    if (status.type !== 'rendering') continue;
     renderingIds.add(task.id);
-    const target = task.status.progress;
+    const target = status.progress;
     const spring = springs.get(task.id);
     if (!spring) {
       // Compose starts a newly shown indicator at its value, not from zero.
@@ -265,11 +330,42 @@ function syncSprings() {
         displayed.value[task.id] = target;
       }
     }
+
+    if (status.multi_gpu) {
+      const devices = status.devices ?? [];
+      devices.forEach((device, index) => {
+        const key = deviceKey(task.id, index);
+        liveDeviceKeys.add(key);
+        const fraction = deviceFraction(device);
+        const rate =
+          device.assigned > 0 && device.fps > 0
+            ? device.fps / device.assigned
+            : 0;
+        deviceClocks.set(key, { base: fraction, at: now, rate });
+        const deviceSpring = deviceSprings.get(key);
+        if (!deviceSpring) {
+          // Compose starts a newly shown indicator at its value, not from zero.
+          deviceSprings.set(key, { value: fraction, velocity: 0, target: fraction });
+          deviceDisplayed.value[key] = fraction;
+        } else if (reducedMotion.value) {
+          deviceSpring.value = fraction;
+          deviceSpring.velocity = 0;
+          deviceSpring.target = fraction;
+          deviceDisplayed.value[key] = fraction;
+        }
+      });
+    }
   }
   for (const id of springs.keys()) {
     if (renderingIds.has(id)) continue;
     springs.delete(id);
     delete displayed.value[id];
+  }
+  for (const key of Array.from(deviceSprings.keys())) {
+    if (liveDeviceKeys.has(key)) continue;
+    deviceSprings.delete(key);
+    deviceClocks.delete(key);
+    delete deviceDisplayed.value[key];
   }
   syncLoop(renderingIds.size > 0);
 }
@@ -344,20 +440,47 @@ function formatDuration(seconds: number) {
   return '';
 }
 
+/** Backend end-to-end time is logged as `{:.2}s`; mirror it without rounding away decimals. */
+function formatRenderTime(seconds: number) {
+  return `${seconds.toFixed(2)}s`;
+}
+
+type RenderingStatus = Extract<TaskStatus, { type: 'rendering' }>;
+type RenderDevice = RenderingStatus['devices'][number];
+
+function isMultiGpu(status: TaskStatus): boolean {
+  return status.type === 'rendering' && status.multi_gpu === true;
+}
+
+/** Per-GPU contributions; tolerates an empty or missing list from older payloads. */
+function gpuDevices(status: TaskStatus): RenderDevice[] {
+  if (status.type !== 'rendering' || status.multi_gpu !== true) return [];
+  return status.devices ?? [];
+}
+
+function gpuShare(progress: number): string {
+  return `${Math.round(clampProgress(progress) * 100)}%`;
+}
+
+function gpuContribution(device: RenderDevice): string {
+  return t('multi-gpu.contribution', {
+    progress: gpuShare(deviceFraction(device)),
+    fps: Math.max(0, Math.round(device.fps)),
+  });
+}
+
 function describeStatus(status: TaskStatus): string {
   switch (status.type) {
     case 'pending': return t('status.pending');
     case 'loading': return t('status.loading');
     case 'mixing': return t('status.mixing');
     case 'rendering': {
-      const progressDisplay = status.progress;
-      return t('status.rendering', {
-        progress: progressDisplay,
+      return t(isMultiGpu(status) ? 'status.rendering-multi' : 'status.rendering', {
         estimate: status.estimate ? formatDuration(status.estimate) : '',
         fps: status.encoder_fps,
       });
     }
-    case 'done': return t('status.done', { duration: status.duration ? formatDuration(status.duration) : '' });
+    case 'done': return t('status.done', { duration: status.duration ? formatRenderTime(status.duration) : '' });
     case 'canceled': return t('status.canceled');
     case 'failed': return t('status.failed');
   }
@@ -408,7 +531,7 @@ function showOutput(task: Task) {
           <h3 class="task-name" :title="task.name">{{ task.name }}</h3>
           <p class="task-path" :title="task.path">{{ task.path }}</p>
 
-          <div v-if="task.status.type === 'rendering'" class="wave-progress">
+          <div v-if="task.status.type === 'rendering' && !isMultiGpu(task.status)" class="wave-progress">
             <svg
               viewBox="0 0 240 16"
               preserveAspectRatio="none"
@@ -441,6 +564,68 @@ function showOutput(task: Task) {
                 r="2"
                 :style="{ opacity: displayProgress(task) > 0 ? 1 : 0 }"></circle>
             </svg>
+          </div>
+
+          <!-- Multi-GPU: the single overall wave is hidden above; each device
+               gets its own wave driven by the backend's contributed share. -->
+          <div
+            v-if="isMultiGpu(task.status)"
+            class="gpu-progress">
+            <span class="gpu-badge">
+              <mdui-icon-memory--outlined
+                class="gpu-badge-icon"
+                aria-hidden="true"></mdui-icon-memory--outlined>
+              {{ t('multi-gpu.label') }}
+            </span>
+            <ul
+              v-if="gpuDevices(task.status).length"
+              class="gpu-list"
+              :aria-label="t('multi-gpu.devices')">
+              <li
+                v-for="(device, index) in gpuDevices(task.status)"
+                :key="index"
+                class="gpu-item">
+                <div class="gpu-head">
+                  <span class="gpu-dot" aria-hidden="true"></span>
+                  <span class="gpu-name" :title="device.name">{{ device.name }}</span>
+                  <span class="gpu-contribution">{{ gpuContribution(device) }}</span>
+                </div>
+                <div class="wave-progress gpu-wave">
+                  <svg
+                    viewBox="0 0 240 16"
+                    preserveAspectRatio="none"
+                    role="progressbar"
+                    aria-valuemin="0"
+                    aria-valuemax="100"
+                    :aria-valuenow="Math.round(clampProgress(deviceProgressValue(task, index)) * 100)"
+                    :aria-label="device.name">
+                    <defs>
+                      <clipPath :id="`gpu-wave-clip-${task.id}-${index}`">
+                        <rect
+                          x="0"
+                          y="0"
+                          :width="waveClipWidth(deviceProgressValue(task, index))"
+                          height="16"></rect>
+                      </clipPath>
+                    </defs>
+                    <path class="wave-track" :d="trackPath(deviceProgressValue(task, index))"></path>
+                    <g :clip-path="`url(#gpu-wave-clip-${task.id}-${index})`">
+                      <g
+                        class="wave-flow"
+                        :style="{ transform: `translateX(${waveShift()}px)` }">
+                        <path class="wave-fill" :d="wavePath(deviceProgressValue(task, index))"></path>
+                      </g>
+                    </g>
+                    <circle
+                      class="wave-tail"
+                      :cx="waveHead(deviceProgressValue(task, index))"
+                      :cy="waveTailY(deviceProgressValue(task, index))"
+                      r="2"
+                      :style="{ opacity: deviceProgressValue(task, index) > 0 ? 1 : 0 }"></circle>
+                  </svg>
+                </div>
+              </li>
+            </ul>
           </div>
 
           <div class="task-controls">
@@ -654,6 +839,101 @@ $task-card-bg: #222;
   fill: rgb(var(--mdui-color-primary));
 }
 
+/* ===== Multi-GPU breakdown =====
+   Read-only text under the wave: no new motion is introduced, so the file's
+   existing reduced-motion handling (wave/spring clock) covers the whole card. */
+.gpu-progress {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  width: 100%;
+  max-width: 360px;
+  min-width: 0;
+  margin-top: 6px;
+}
+
+.gpu-badge {
+  display: inline-flex;
+  align-items: center;
+  align-self: flex-start;
+  gap: 4px;
+  height: 22px;
+  padding: 0 8px 0 6px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.1);
+  color: rgba(255, 255, 255, 0.92);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+}
+
+.gpu-badge-icon {
+  width: 14px;
+  height: 14px;
+  font-size: 14px;
+  color: rgb(var(--mdui-color-primary));
+  flex-shrink: 0;
+}
+
+.gpu-list {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  min-width: 0;
+}
+
+.gpu-item {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: rgba(255, 255, 255, 0.72);
+}
+
+.gpu-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.gpu-wave {
+  margin-top: 0;
+  max-width: 100%;
+}
+
+.gpu-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: rgb(var(--mdui-color-primary));
+  flex-shrink: 0;
+}
+
+/* Long GPU names truncate instead of pushing the metrics off the card; the
+   native title still exposes the full name on hover. */
+.gpu-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: rgba(255, 255, 255, 0.86);
+}
+
+.gpu-contribution {
+  flex: 0 0 auto;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+  color: rgba(255, 255, 255, 0.92);
+}
+
 .task-controls {
   display: flex;
   align-items: center;
@@ -709,6 +989,8 @@ $task-card-bg: #222;
   .tasks-container { padding: 16px; }
   .task-card { flex-direction: column; }
   .task-info { width: 100%; }
+  /* The stacked card owns the full width, so let the breakdown use it. */
+  .gpu-progress { max-width: 100%; }
   .task-cover { width: 100%; min-height: 140px; }
   .task-cover::after { background: linear-gradient(180deg, $task-card-bg 0%, rgba($task-card-bg, 0) 12%); }
 }
