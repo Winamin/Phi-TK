@@ -18,7 +18,7 @@ use sasa::AudioClip;
 use serde::{Deserialize, Serialize};
 use std::{
     cell::{Cell, RefCell},
-    collections::{BTreeMap, VecDeque},
+    collections::VecDeque,
     io::{BufRead, BufWriter, Write},
     ops::DerefMut,
     path::PathBuf,
@@ -51,6 +51,7 @@ pub struct RenderConfig {
     pub combo: String,
     pub fps: u32,
     pub hardware_accel: bool,
+    pub multi_gpu: bool,
     pub video_codec: String,
     pub encoder: String,
     pub show_progress_text: bool,
@@ -115,6 +116,7 @@ impl Default for RenderConfig {
             combo: "AUTOPLAY".to_string(),
             fps: 60,
             hardware_accel: true,
+            multi_gpu: false,
             video_codec: "h264".to_string(),
             encoder: "auto".to_string(),
             show_progress_text: false,
@@ -209,7 +211,7 @@ impl RenderConfig {
     }
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Deserialize, Serialize, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct RenderParams {
     pub path: PathBuf,
@@ -217,12 +219,28 @@ pub struct RenderParams {
     pub config: RenderConfig,
 }
 
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct DeviceProgress {
+    pub name: String,
+    pub fps: f64,
+    /// Frames this device has contributed so far.
+    pub frames: u64,
+    /// Frames allotted to this device for the run.
+    pub assigned: u64,
+}
+
 #[derive(Serialize, Deserialize)]
 pub enum IPCEvent {
     StartMixing,
     StartRender(u64),
     Frame,
+    Frames(u64, f64),
     EncoderFps(f64),
+    MultiProgress {
+        frames: u64,
+        fps: f64,
+        devices: Vec<DeviceProgress>,
+    },
     Done(f64),
 }
 
@@ -581,17 +599,17 @@ fn yuv_material(fragment: &str) -> Result<Material> {
     .map_err(|e| anyhow::anyhow!("{e:?}"))
 }
 
-struct YuvTarget {
+pub(crate) struct YuvTarget {
     y: RenderTarget,
     uv: RenderTarget,
     y_material: Material,
     uv_material: Material,
-    y_index: usize,
-    uv_index: usize,
+    pub(crate) y_index: usize,
+    pub(crate) uv_index: usize,
 }
 
 impl YuvTarget {
-    fn new(w: u32, h: u32) -> Result<Self> {
+    pub(crate) fn new(w: u32, h: u32) -> Result<Self> {
         let y = new_plane(w, h, TextureFormat::Alpha);
         let uv = new_plane(w / 2, h / 2, TextureFormat::LuminanceAlpha);
         Ok(Self {
@@ -604,7 +622,7 @@ impl YuvTarget {
         })
     }
 
-    fn convert(&self, src: &RenderTarget) {
+    pub(crate) fn convert(&self, src: &RenderTarget) {
         self.y_material.set_texture("tex", src.texture);
         self.uv_material.set_texture("tex", src.texture);
         let vertices = [
@@ -638,6 +656,7 @@ unsafe impl Send for SendVideoContext {}
 struct VulkanPipe {
     job_tx: mpsc::Sender<(u64, usize)>,
     nv12_raw: Vec<u64>,
+    copy_signals: Vec<u64>,
     free: VecDeque<usize>,
     free_rx: mpsc::Receiver<usize>,
 }
@@ -804,7 +823,7 @@ fn parse_bitrate_bps(raw: &str) -> Option<f64> {
     (num > 0.0).then_some(num * mult)
 }
 
-fn encoder_qp(config: &RenderConfig, width: u32, height: u32) -> u8 {
+pub(crate) fn encoder_qp(config: &RenderConfig, width: u32, height: u32) -> u8 {
     let is_cbr = config.bitrate_control.eq_ignore_ascii_case("CBR");
     if is_cbr {
         if let Some(bps) = parse_bitrate_bps(&config.bitrate) {
@@ -856,28 +875,55 @@ pub async fn main() -> Result<()> {
     let mut line = String::new();
     stdin.read_line(&mut line)?;
     let params: RenderParams = serde_json::from_str(line.trim())?;
-    let path = params.path;
+    let path = params.path.clone();
 
     line.clear();
     stdin.read_line(&mut line)?;
     let output_path: PathBuf = serde_json::from_str(line.trim())?;
-
-    let mut fs = fs::fs_from_file(&path)?;
-
-    let font = FontArc::try_from_vec(load_file("font.ttf").await?)?;
 
     let Some(ffmpeg) = find_ffmpeg()? else {
         bail!("FFmpeg not found")
     };
     info!("Using ffmpeg: {}", ffmpeg);
 
-    let mut painter = TextPainter::new(font);
+    let info = params.info.clone();
+    let fps_f64 = params.config.fps as f64;
+    let ss = if params.config.disable_loading { O } else { 0.1 };
+    let skip = ((ss * fps_f64 - 1e-6).ceil().max(0.)) as u64;
 
+    let target_aspect = info.aspect_ratio as f64;
+    let (mut vw, mut vh) = params.config.resolution;
+    let (ow, oh) = (vw, vh);
+    let aspect = vw as f64 / vh as f64;
+    if (aspect - target_aspect).abs() > 1e-9 {
+        if aspect > target_aspect {
+            vw = (vh as f64 * target_aspect).round() as u32;
+        } else {
+            vh = (vw as f64 / target_aspect).round() as u32;
+        }
+        info!("{}x{} -> {}x{} (target {:.9})", ow, oh, vw, vh, target_aspect);
+    }
+
+    // Start both workers before chart/audio loading. Their process startup,
+    // probe and primary scene load then overlap the parent's file/audio work.
+    let mut multi = if params.config.multi_gpu {
+        match crate::multi_gpu::prepare(&params, (vw, vh), skip, &ffmpeg) {
+            Ok(prepared) => prepared,
+            Err(error) => {
+                warn!("Multi-GPU preparation failed; using single GPU: {:#}", error);
+                None
+            }
+        }
+    } else {
+        None
+    };
+
+    let mut fs = fs::fs_from_file(&path)?;
+    let font = FontArc::try_from_vec(load_file("font.ttf").await?)?;
+    let mut painter = TextPainter::new(font);
     let mut config = params.config.to_config();
     config.mods = Mods::AUTOPLAY;
     config.interactive = false;
-
-    let info = params.info;
 
     let (chart, ..) = GameScene::load_chart(fs.deref_mut(), &info)
         .await
@@ -919,6 +965,13 @@ pub async fn main() -> Result<()> {
         }};
     }
 
+    let frame_count = (video_length * fps_f64).ceil() as u64;
+    if let Some(prepared) = multi.as_mut() {
+        if !prepared.set_total(frame_count.saturating_sub(skip)) {
+            multi = None;
+        }
+    }
+
     send(IPCEvent::StartMixing);
     let target_sample_rate = params.config.target_audio;
     let sample_rate = 44100;
@@ -928,16 +981,13 @@ pub async fn main() -> Result<()> {
     assert_eq!(sample_rate, sfx_drag.sample_rate());
     assert_eq!(sample_rate, sfx_flick.sample_rate());
 
-    let fps_f64 = params.config.fps as f64;
     let frame_duration = 1.0 / fps_f64;
     let audio_delay = params.config.audio_delay_frames as f64 * frame_duration;
 
     let audio_buffer_length = video_length + audio_delay.abs();
     let mut output = vec![0.0_f32; (audio_buffer_length * sample_rate_f64).ceil() as usize * 2];
     
-    let ss = if params.config.disable_loading { O } else { 0.1 };
     let ss_samples = (ss * sample_rate_f64).round() as usize * 2;
-    let skip = ((ss * params.config.fps as f64 - 1e-6).ceil().max(0.)) as u64;
 
     if volume_music != 0.0 {
         let start_time = Instant::now();
@@ -1110,40 +1160,66 @@ pub async fn main() -> Result<()> {
         .spawn()
         .with_context(|| tl!("run-ffmpeg-failed"))?;
     let audio_stderr = drain_stderr(proc.stderr.take().unwrap());
-    let input = proc.stdin.as_mut().unwrap();
-    let mut writer = BufWriter::new(input);
-    for sample in output.into_iter().skip(ss_samples) {
-        writer.write_all(&sample.to_le_bytes())?;
-    }
-    drop(writer);
-    let audio_status = proc.wait()?;
-    if let Ok(text) = audio_stderr.join() {
-        if !text.trim().is_empty() {
-            warn!("[ffmpeg:audio]\n{}", text);
+    let audio_input = proc.stdin.take().context("missing audio ffmpeg stdin")?;
+    // Keep audio encoding off the main thread so multi-GPU preflight and
+    // rendering can run while FFmpeg encodes the audio track. The single-GPU
+    // path joins this before it starts its own mux; multi-GPU joins it before
+    // remuxing the finished segments.
+    let audio_job = std::thread::Builder::new()
+        .name("audio-encode".to_owned())
+        .spawn(move || -> Result<()> {
+            let mut writer = BufWriter::new(audio_input);
+            for sample in output.into_iter().skip(ss_samples) {
+                writer.write_all(&sample.to_le_bytes())?;
+            }
+            drop(writer);
+            let audio_status = proc.wait()?;
+            if let Ok(text) = audio_stderr.join() {
+                if !text.trim().is_empty() {
+                    warn!("[ffmpeg:audio]\n{}", text);
+                }
+            }
+            if !audio_status.success() {
+                bail!("audio encoding failed: {audio_status}");
+            }
+            Ok(())
+        })
+        .context("failed to spawn audio encode thread")?;
+    let mut audio_job = Some(audio_job);
+    let mut finish_audio = || -> Result<()> {
+        if let Some(job) = audio_job.take() {
+            match job.join() {
+                Ok(result) => result?,
+                Err(_) => bail!("audio encode thread panicked"),
+            }
         }
-    }
-    if !audio_status.success() {
-        bail!("audio encoding failed: {audio_status}");
-    }
-    let audio_s = mark!("audio encode + resample");
+        Ok(())
+    };
 
 
-
-    let target_aspect = info.aspect_ratio as f64;
-    let (mut vw, mut vh) = params.config.resolution;
-    let (ow, oh) = (vw, vh);
-    let aspect = vw as f64 / vh as f64;
-
-    if (aspect - target_aspect).abs() > 1e-9 {
-        if aspect > target_aspect {
-            vw = (vh as f64 * target_aspect).round() as u32;
-        } else {
-            vh = (vw as f64 / target_aspect).round() as u32;
-        }
-        info!("{}x{} -> {}x{} (target {:.9})", ow, oh, vw, vh, target_aspect);
-    }
 
     let qp = encoder_qp(&params.config, vw, vh);
+    if let Some(prepared) = multi.take() {
+        match prepared.run(
+            &output_path,
+            audio_output_file.path(),
+            &audio_mux_args,
+            &mut finish_audio,
+        ) {
+            Ok(()) => {
+                let end_to_end = process_start.elapsed().as_secs_f64();
+                info!("Render Time: {:.2?}", render_start_time.elapsed());
+                info!("End-to-End Time: {:.2}s", end_to_end);
+                send(IPCEvent::Done(end_to_end));
+                return Ok(());
+            }
+            Err(error) => {
+                warn!("Multi-GPU rendering failed; restarting on a single GPU: {:#}", error);
+            }
+        }
+    }
+    finish_audio()?;
+    let audio_s = mark!("audio encode + resample");
     // Reuse the AV1 session used by preview instead of depending on ffmpeg's
     // Vulkan AV1 implementation, which can emit invalid frame headers.
     let want_vulkan_av1 = params.config.video_codec == "av1" && params.config.encoder == "vulkan";
@@ -1205,7 +1281,13 @@ pub async fn main() -> Result<()> {
         }
     }
 
-    let yuv_count = if !vulkan_video && vw % 2 == 0 && vh % 2 == 0 {
+    // Vulkan H.264 encodes straight from offscreen frames and needs the same
+    // double-buffered YUV/MSAA targets as the ffmpeg NV12 readback path.
+    let vulkan_h264_offscreen =
+        vulkan_video && !vulkan_av1 && vw % 2 == 0 && vh % 2 == 0;
+    let yuv_count = if (!vulkan_video && vw % 2 == 0 && vh % 2 == 0)
+        || vulkan_h264_offscreen
+    {
         2
     } else {
         1
@@ -1234,7 +1316,8 @@ pub async fn main() -> Result<()> {
         None
     };
     let nv12_mode = ffmpeg_nv12.is_some();
-    let mst_count = if nv12_mode { 2 } else { 1 };
+    let offscreen_frames = nv12_mode || vulkan_h264_offscreen;
+    let mst_count = if offscreen_frames { 2 } else { 1 };
     let msts: Vec<Rc<MSRenderTarget>> = (0..mst_count)
         .map(|_| Rc::new(MSRenderTarget::new((vw, vh), config.sample_count)))
         .collect();
@@ -1244,7 +1327,7 @@ pub async fn main() -> Result<()> {
         let my_time = Rc::clone(&my_time);
         move || *(*my_time).borrow()
     }));
-    if nv12_mode && !crate::vulkan_readback::enable_offscreen_video() {
+    if offscreen_frames && !crate::vulkan_readback::enable_offscreen_video() {
         bail!("failed to enable the Vulkan offscreen video mode");
     }
     mark!("offscreen/readback setup");
@@ -1972,6 +2055,9 @@ pub async fn main() -> Result<()> {
             let nv12_raw = (0..context.source_count())
                 .map(|slot| context.nv12_raw(slot))
                 .collect::<Vec<_>>();
+            let copy_signals = (0..context.source_count())
+                .map(|slot| context.copy_semaphore_raw(slot))
+                .collect::<Vec<_>>();
 
             let slot_count = nv12_raw.len();
             let (job_tx, job_rx) = mpsc::channel::<(u64, usize)>();
@@ -2002,7 +2088,7 @@ pub async fn main() -> Result<()> {
                             }
                             continue;
                         }
-                        while context.encoded_in_flight() >= 2 {
+                        while context.encoded_in_flight() >= 4 {
                             if let Some((frame_index, data, source_slot)) =
                                 context.collect_encoded()
                             {
@@ -2037,10 +2123,11 @@ pub async fn main() -> Result<()> {
                     let result = (|| {
                         let mut busy: u64 = 0;
                         let mut next = 0u64;
-                        let mut pending = BTreeMap::new();
                         if vulkan_av1 {
                             stdin.write_all(&av1_ivf_header(vw, vh, fps, out_frames))?;
                         }
+                        // The encoder thread submits and collects sequentially,
+                        // so bitstreams arrive in frame order.
                         while let Ok((index, data)) = result_rx.recv() {
                             let Some(data) = data else {
                                 return Err(std::io::Error::new(
@@ -2048,17 +2135,20 @@ pub async fn main() -> Result<()> {
                                     "Vulkan encoder produced no bitstream",
                                 ));
                             };
-                            pending.insert(index, data);
-                            while let Some(data) = pending.remove(&next) {
-                                let t = Instant::now();
-                                if vulkan_av1 {
-                                    stdin.write_all(&(data.len() as u32).to_le_bytes())?;
-                                    stdin.write_all(&next.to_le_bytes())?;
-                                }
-                                stdin.write_all(&data)?;
-                                busy += t.elapsed().as_nanos() as u64;
-                                next += 1;
+                            if index != next {
+                                return Err(std::io::Error::new(
+                                    std::io::ErrorKind::InvalidData,
+                                    format!("out-of-order Vulkan frame {index}, expected {next}"),
+                                ));
                             }
+                            let t = Instant::now();
+                            if vulkan_av1 {
+                                stdin.write_all(&(data.len() as u32).to_le_bytes())?;
+                                stdin.write_all(&next.to_le_bytes())?;
+                            }
+                            stdin.write_all(&data)?;
+                            busy += t.elapsed().as_nanos() as u64;
+                            next += 1;
                         }
                         if next != out_frames {
                             return Err(std::io::Error::new(
@@ -2081,6 +2171,7 @@ pub async fn main() -> Result<()> {
                 Some(VulkanPipe {
                     job_tx,
                     nv12_raw,
+                    copy_signals,
                     free: (0..slot_count).collect(),
                     free_rx,
                 }),
@@ -2197,6 +2288,7 @@ pub async fn main() -> Result<()> {
         *my_time.borrow_mut() = current_frame_time;
         let keep = frame >= skip;
         let mut nv12_frame_slot = None;
+        let mut vulkan_frame_slot = None;
 
         if keep {
             let mst_index = if let Some(pipe) = &mut nv12_pipe {
@@ -2210,6 +2302,13 @@ pub async fn main() -> Result<()> {
                 let read_slot = pipe.free.pop_front().unwrap();
                 pipe.current_read = Some(read_slot);
                 nv12_frame_slot = Some(frame_slot);
+                frame_slot
+            } else if vulkan_h264_offscreen && vulkan_pipe.is_some() {
+                let context = miniquad_context().vulkan_context().unwrap();
+                let wait_start = Instant::now();
+                let frame_slot = context.begin_offscreen_frame();
+                fence_wait_time += wait_start.elapsed().as_secs_f64();
+                vulkan_frame_slot = Some(frame_slot);
                 frame_slot
             } else {
                 0
@@ -2274,7 +2373,29 @@ pub async fn main() -> Result<()> {
                 .or_else(|| pipe.free_rx.recv().ok())
                 .context("Vulkan encoder stopped before returning a source image")?;
             slot_wait_time += wait_start.elapsed().as_secs_f64();
-            if let Some(yuv) = yuvs.first() {
+            if let Some(frame_slot) = vulkan_frame_slot {
+                let yuv = &yuvs[frame_slot];
+                let convert_start = Instant::now();
+                yuv.convert(&msts[frame_slot].output());
+                yuv_convert_time += convert_start.elapsed().as_secs_f64();
+                let signal = pipe.copy_signals[slot];
+                let submit_start = Instant::now();
+                {
+                    let context = miniquad_context().vulkan_context().unwrap();
+                    context.record_yuv_copy_to_image(
+                        yuv.y_index,
+                        yuv.uv_index,
+                        pipe.nv12_raw[slot],
+                        signal,
+                        vw,
+                        vh,
+                    );
+                    context.finish_offscreen_frame();
+                }
+                nv12_submit_time += submit_start.elapsed().as_secs_f64();
+                pipe.job_tx.send((output_index, slot)).ok();
+                output_index += 1;
+            } else if let Some(yuv) = yuvs.first() {
                 yuv.convert(&msts[0].output());
                 {
                     let context = miniquad_context().vulkan_context().unwrap();
@@ -2302,6 +2423,9 @@ pub async fn main() -> Result<()> {
     drop(vulkan_pipe);
     if let Some(thread) = encoder_thread {
         thread.join().ok();
+    }
+    if let Some(context) = miniquad_context().vulkan_context() {
+        context.wait_offscreen_idle();
     }
     if let Some(pipeline) = &pipeline {
         pipeline.push_stop();
@@ -2427,7 +2551,7 @@ pub async fn main() -> Result<()> {
         total_wall,
     );
 
-    send(IPCEvent::Done(render_start_time.elapsed().as_secs_f64()));
+    send(IPCEvent::Done(total_wall));
     Ok(())
 }
 
@@ -2487,5 +2611,3 @@ void main() {
     FragColor = vec4(u, v, 0.0, 1.0);
 }"#;
 }
-
-

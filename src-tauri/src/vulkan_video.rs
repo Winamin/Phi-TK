@@ -10,7 +10,6 @@ struct SourceImage {
     image: vk::Image,
     view: vk::ImageView,
     /// Owns the image's memory; kept alive as long as the context.
-    #[allow(dead_code)]
     memory: vk::DeviceMemory,
 }
 
@@ -23,6 +22,9 @@ pub struct VideoContext {
     pub physical_device: vk::PhysicalDevice,
     pub command_pool: vk::CommandPool,
     sources: Vec<SourceImage>,
+    /// One semaphore per NV12 source image: graphics signals it after copying
+    /// Y/UV into that slot; video waits on it before encoding the slot.
+    copy_semaphores: Vec<vk::Semaphore>,
     pub width: u32,
     pub height: u32,
 }
@@ -66,20 +68,12 @@ impl VideoContext {
         let raw_device: u64 = unsafe { std::mem::transmute(context.device.handle()) };
         let raw_physical: u64 = unsafe { std::mem::transmute(context.physical_device) };
         let entry = unsafe { ash::Entry::load().ok()? };
-        let instance = unsafe {
-            ash::Instance::load(
-                entry.static_fn(),
-                vk::Instance::from_raw(raw_instance),
-            )
-        };
-        let device = unsafe {
-            ash::Device::load(
-                &instance.fp_v1_0(),
-                vk::Device::from_raw(raw_device),
-            )
-        };
+        let instance =
+            unsafe { ash::Instance::load(entry.static_fn(), vk::Instance::from_raw(raw_instance)) };
+        let device =
+            unsafe { ash::Device::load(&instance.fp_v1_0(), vk::Device::from_raw(raw_device)) };
         let fns = unsafe { VideoFns::load(&entry, &instance, &device)? };
-        let encoder = unsafe {
+        let mut encoder = unsafe {
             let create = match codec {
                 VulkanVideoCodec::H264 => VulkanVideoEncoder::try_new_h264,
                 VulkanVideoCodec::AV1 => VulkanVideoEncoder::try_new_av1,
@@ -109,19 +103,34 @@ impl VideoContext {
         };
         let mut sources = Vec::with_capacity(source_count.max(1));
         for _ in 0..source_count.max(1) {
-            sources.push(unsafe {
+            let source = unsafe {
                 create_source_image(
                     &device,
                     &instance,
                     physical_device,
-                    queue,
-                    command_pool,
                     &families,
                     width,
                     height,
                 )
-            }?);
+            };
+            let Some(source) = source else {
+                // No source has been submitted yet, so partial construction
+                // can release the whole ring without waiting for the GPU.
+                unsafe {
+                    for source in &sources {
+                        destroy_source_image(&device, source);
+                    }
+                    device.destroy_command_pool(command_pool, None);
+                    encoder.destroy(&device, &fns);
+                }
+                return None;
+            };
+            sources.push(source);
         }
+        unsafe { initialize_sources(&device, queue, command_pool, &sources) }?;
+        let copy_semaphores = (0..sources.len())
+            .map(|_| unsafe { device.create_semaphore(&vk::SemaphoreCreateInfo::default(), None).ok() })
+            .collect::<Option<Vec<_>>>()?;
         Some(Self {
             device,
             instance,
@@ -131,6 +140,7 @@ impl VideoContext {
             physical_device,
             command_pool,
             sources,
+            copy_semaphores,
             width,
             height,
         })
@@ -144,9 +154,15 @@ impl VideoContext {
         self.encoder.enable_av1_cbr(bitrate, fps, gop_size)
     }
 
-    /// Raw `VkImage` handle for `slot`, for `copy_nv12_from_textures`.
+    /// Raw `VkImage` handle for `slot`, for `copy_nv12_from_textures` and
+    /// `record_yuv_copy_to_image`.
     pub fn nv12_raw(&self, slot: usize) -> u64 {
         self.sources[slot].image.as_raw()
+    }
+
+    /// Raw `VkSemaphore` signalled when the graphics copy into `slot` lands.
+    pub fn copy_semaphore_raw(&self, slot: usize) -> u64 {
+        self.copy_semaphores[slot].as_raw()
     }
 
     /// Encode the NV12 image in `slot`.  Must be called in output order on one
@@ -169,14 +185,17 @@ impl VideoContext {
     }
 
     /// Submit the NV12 image in `source_slot` without waiting for the encode
-    /// fence.  The caller collects completed frames (and gets the source slot
-    /// back) through [`Self::collect_encoded`].
+    /// fence.  The video queue waits on the slot's copy semaphore (signalled
+    /// by the graphics queue after writing the NV12 planes), so the encode
+    /// overlaps the graphics queue.  The caller collects completed frames and
+    /// gets the source slot back through [`Self::collect_encoded`].
     pub fn submit_encode_slot(
         &mut self,
         source_slot: usize,
         frame_index: u64,
         force_keyframe: bool,
     ) -> Option<()> {
+        let wait_semaphore = self.copy_semaphores[source_slot];
         unsafe {
             self.encoder.submit_h264_async(
                 &self.device,
@@ -187,6 +206,7 @@ impl VideoContext {
                 source_slot,
                 frame_index,
                 force_keyframe,
+                wait_semaphore,
             )
         }
     }
@@ -202,14 +222,12 @@ impl VideoContext {
     }
 }
 
-/// Allocate one NV12 image, make it usable by both the graphics queue (the
-/// renderer copies into it) and the video queue, and put it in `GENERAL`.
+/// Allocate one NV12 image shared by the graphics and video queues. The whole
+/// source ring is transitioned to GENERAL together after allocation.
 unsafe fn create_source_image(
     device: &ash::Device,
     instance: &ash::Instance,
     physical_device: vk::PhysicalDevice,
-    queue: vk::Queue,
-    command_pool: vk::CommandPool,
     families: &[u32],
     width: u32,
     height: u32,
@@ -226,11 +244,12 @@ unsafe fn create_source_image(
         .array_layers(1)
         .samples(vk::SampleCountFlags::TYPE_1)
         .tiling(vk::ImageTiling::OPTIMAL)
-        .usage(
-            vk::ImageUsageFlags::VIDEO_ENCODE_SRC_KHR
-                | vk::ImageUsageFlags::TRANSFER_DST,
-        )
-        .sharing_mode(vk::SharingMode::CONCURRENT)
+        .usage(vk::ImageUsageFlags::VIDEO_ENCODE_SRC_KHR | vk::ImageUsageFlags::TRANSFER_DST)
+        .sharing_mode(if families.len() > 1 {
+            vk::SharingMode::CONCURRENT
+        } else {
+            vk::SharingMode::EXCLUSIVE
+        })
         .queue_family_indices(families)
         .initial_layout(vk::ImageLayout::UNDEFINED);
     let image = unsafe { device.create_image(&image_create, None).ok()? };
@@ -242,37 +261,81 @@ unsafe fn create_source_image(
             && memory_properties.memory_types[*index as usize]
                 .property_flags
                 .contains(vk::MemoryPropertyFlags::DEVICE_LOCAL)
-    })?;
-    let memory = unsafe {
-        device
-            .allocate_memory(
-                &vk::MemoryAllocateInfo::default()
-                    .allocation_size(requirements.size)
-                    .memory_type_index(memory_type),
-                None,
-            )
-            .ok()?
+    });
+    let Some(memory_type) = memory_type else {
+        unsafe { device.destroy_image(image, None) };
+        return None;
     };
-    unsafe { device.bind_image_memory(image, memory, 0).ok()? };
-    let view = unsafe {
-        device
-            .create_image_view(
-                &vk::ImageViewCreateInfo::default()
-                    .image(image)
-                    .view_type(vk::ImageViewType::TYPE_2D)
-                    .format(vk::Format::G8_B8R8_2PLANE_420_UNORM)
-                    .subresource_range(vk::ImageSubresourceRange {
-                        aspect_mask: vk::ImageAspectFlags::COLOR,
-                        base_mip_level: 0,
-                        level_count: 1,
-                        base_array_layer: 0,
-                        layer_count: 1,
-                    }),
-                None,
-            )
-            .ok()?
+    let memory = match unsafe {
+        device.allocate_memory(
+            &vk::MemoryAllocateInfo::default()
+                .allocation_size(requirements.size)
+                .memory_type_index(memory_type),
+            None,
+        )
+    } {
+        Ok(memory) => memory,
+        Err(_) => {
+            unsafe { device.destroy_image(image, None) };
+            return None;
+        }
+    };
+    if unsafe { device.bind_image_memory(image, memory, 0) }.is_err() {
+        unsafe {
+            device.destroy_image(image, None);
+            device.free_memory(memory, None);
+        }
+        return None;
+    }
+    let view = match unsafe {
+        device.create_image_view(
+            &vk::ImageViewCreateInfo::default()
+                .image(image)
+                .view_type(vk::ImageViewType::TYPE_2D)
+                .format(vk::Format::G8_B8R8_2PLANE_420_UNORM)
+                .subresource_range(vk::ImageSubresourceRange {
+                    aspect_mask: vk::ImageAspectFlags::COLOR,
+                    base_mip_level: 0,
+                    level_count: 1,
+                    base_array_layer: 0,
+                    layer_count: 1,
+                }),
+            None,
+        )
+    } {
+        Ok(view) => view,
+        Err(_) => {
+            unsafe {
+                device.destroy_image(image, None);
+                device.free_memory(memory, None);
+            }
+            return None;
+        }
     };
 
+    Some(SourceImage {
+        image,
+        memory,
+        view,
+    })
+}
+
+unsafe fn destroy_source_image(device: &ash::Device, source: &SourceImage) {
+    unsafe {
+        device.destroy_image_view(source.view, None);
+        device.destroy_image(source.image, None);
+        device.free_memory(source.memory, None);
+    }
+}
+
+/// One submit and queue wait initializes the complete source ring. Doing this
+/// per image made a 16-slot worker perform 16 serial startup submissions.
+unsafe fn initialize_sources(
+    device: &ash::Device,
+    queue: vk::Queue,
+    command_pool: vk::CommandPool,
+    sources: &[SourceImage],
+) -> Option<()> {
     let init = unsafe {
         device
             .allocate_command_buffers(
@@ -291,21 +354,26 @@ unsafe fn create_source_image(
                     .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT),
             )
             .ok()?;
-        let barrier = vk::ImageMemoryBarrier::default()
-            .src_access_mask(vk::AccessFlags::empty())
-            .dst_access_mask(vk::AccessFlags::MEMORY_READ | vk::AccessFlags::MEMORY_WRITE)
-            .old_layout(vk::ImageLayout::UNDEFINED)
-            .new_layout(vk::ImageLayout::GENERAL)
-            .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
-            .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
-            .image(image)
-            .subresource_range(vk::ImageSubresourceRange {
-                aspect_mask: vk::ImageAspectFlags::COLOR,
-                base_mip_level: 0,
-                level_count: 1,
-                base_array_layer: 0,
-                layer_count: 1,
-            });
+        let barriers: Vec<_> = sources
+            .iter()
+            .map(|source| {
+                vk::ImageMemoryBarrier::default()
+                    .src_access_mask(vk::AccessFlags::empty())
+                    .dst_access_mask(vk::AccessFlags::MEMORY_READ | vk::AccessFlags::MEMORY_WRITE)
+                    .old_layout(vk::ImageLayout::UNDEFINED)
+                    .new_layout(vk::ImageLayout::GENERAL)
+                    .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                    .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                    .image(source.image)
+                    .subresource_range(vk::ImageSubresourceRange {
+                        aspect_mask: vk::ImageAspectFlags::COLOR,
+                        base_mip_level: 0,
+                        level_count: 1,
+                        base_array_layer: 0,
+                        layer_count: 1,
+                    })
+            })
+            .collect();
         device.cmd_pipeline_barrier(
             init,
             vk::PipelineStageFlags::TOP_OF_PIPE,
@@ -313,7 +381,7 @@ unsafe fn create_source_image(
             vk::DependencyFlags::empty(),
             &[],
             &[],
-            &[barrier],
+            &barriers,
         );
         device.end_command_buffer(init).ok()?;
         let command_buffers = [init];
@@ -324,5 +392,5 @@ unsafe fn create_source_image(
         device.queue_wait_idle(queue).ok()?;
         device.free_command_buffers(command_pool, &[init]);
     }
-    Some(SourceImage { image, memory, view })
+    Some(())
 }

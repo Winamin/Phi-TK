@@ -1,6 +1,6 @@
 use crate::{
     common::resolve_output_dir,
-    render::{IPCEvent, RenderParams},
+    render::{DeviceProgress, IPCEvent, RenderParams},
     ASSET_PATH,
 };
 use anyhow::Result;
@@ -20,7 +20,7 @@ use std::{
 };
 use tempfile::NamedTempFile;
 use tokio::{
-    io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
+    io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
     sync::{mpsc, Mutex},
     task::JoinHandle,
 };
@@ -37,6 +37,8 @@ pub enum TaskStatus {
         progress: f64,
         fps: u64,
         estimate: f64,
+        multi_gpu: bool,
+        devices: Vec<DeviceProgress>,
     },
     Done {
         duration: f64,
@@ -122,6 +124,13 @@ impl Task {
             .spawn()?;
         let mut stdin = child.stdin.take().unwrap();
         let stdout = child.stdout.take().unwrap();
+        // Drain logs while rendering. Waiting until exit can fill stderr and
+        // block a renderer that is coordinating multiple GPU processes.
+        let mut stderr = child.stderr.take().unwrap();
+        let stderr_reader = tokio::spawn(async move {
+            let mut bytes = Vec::new();
+            stderr.read_to_end(&mut bytes).await.map(|_| bytes)
+        });
 
         stdin
             .write_all(format!("{}\n", serde_json::to_string(&self.params)?).as_bytes())
@@ -134,10 +143,26 @@ impl Task {
         let mut lines = BufReader::new(stdout).lines();
         let mut total = 0;
         let mut frame_count: u64 = 0;
-        let start = Instant::now();
         let mut last_fps: usize = 0;
         loop {
-            let line = lines.next_line().await?;
+            let line = tokio::select! {
+                line = lines.next_line() => line?,
+                _ = tokio::time::sleep(std::time::Duration::from_millis(100)) => {
+                    if self.request_cancel.load(Ordering::Relaxed) {
+                        #[cfg(target_os = "windows")]
+                        if let Some(pid) = child.id() {
+                            let _ = crate::render::cmd_hidden("taskkill")
+                                .args(["/PID", &pid.to_string(), "/T", "/F"]).output();
+                        }
+                        let _ = child.kill().await;
+                        let _ = child.wait().await;
+                        stderr_reader.abort();
+                        *self.status.lock().await = TaskStatus::Canceled;
+                        return Ok(());
+                    }
+                    continue;
+                }
+            };
             let Some(line) = line else { break };
             let Ok(event): Result<IPCEvent, _> = serde_json::from_str(line.trim()) else {
                 continue;
@@ -147,20 +172,23 @@ impl Task {
                     *self.status.lock().await = TaskStatus::Mixing;
                 }
                 IPCEvent::StartRender(total_frame) => {
+                    frame_count = 0; // a failed multi-GPU attempt can restart
                     *self.status.lock().await = TaskStatus::Rendering {
                         progress: 0.,
                         fps: 0,
-                    encoder_fps: 0,
+                        encoder_fps: 0,
                         estimate: 0.,
+                        multi_gpu: false,
+                        devices: Vec::new(),
                     };
                     total = total_frame;
                 }
-            IPCEvent::EncoderFps(fps) => {
-                let mut status = self.status.lock().await;
-                if let TaskStatus::Rendering { encoder_fps, .. } = &mut *status {
-                    *encoder_fps = fps.max(0.0).round() as u64;
+                IPCEvent::EncoderFps(fps) => {
+                    let mut status = self.status.lock().await;
+                    if let TaskStatus::Rendering { encoder_fps, .. } = &mut *status {
+                        *encoder_fps = fps.max(0.0).round() as u64;
+                    }
                 }
-            }
                 IPCEvent::Frame => {
                     frame_count += 1;
                     if frame_count % 10 == 0 {
@@ -173,7 +201,6 @@ impl Task {
                         *last_update = now;
                     }
 
-                    let cur = start.elapsed().as_secs_f64();
                     let prev_encoder_fps = {
                         let guard = self.status.lock().await;
                         match &*guard {
@@ -184,32 +211,66 @@ impl Task {
                     let rate = if prev_encoder_fps > 0 { prev_encoder_fps as f64 } else { last_fps.max(1) as f64 };
                     let estimate = total.saturating_sub(frame_count).max(1) as f64 / rate;
 
-                    if frame_count as f64 / total as f64 >= 1.0 {
-                        let output = child.wait_with_output().await?;
-                        let stdout = String::from_utf8(output.stdout)
-                            .unwrap_or_else(|_| "Invalid output".to_owned());
-                        let stderr = String::from_utf8(output.stderr)
-                            .unwrap_or_else(|_| "Invalid output".to_owned());
-                        *self.status.lock().await = TaskStatus::Done {
-                            duration: cur,
-                            output: format!("[STDOUT]\n{stdout}\n\n[STDERR]\n{stderr}"),
-                        };
-                        return Ok(());
-                    } else {
-                        *self.status.lock().await = TaskStatus::Rendering {
-                            progress: frame_count as f64 / total as f64,
-                            fps: last_fps as u64,
-                            encoder_fps: prev_encoder_fps,
-                            estimate,
-                        };
+                    *self.status.lock().await = TaskStatus::Rendering {
+                        progress: frame_count as f64 / total.max(1) as f64,
+                        fps: last_fps as u64,
+                        encoder_fps: prev_encoder_fps,
+                        estimate,
+                        multi_gpu: false,
+                        devices: Vec::new(),
+                    };
+                }
+                IPCEvent::Frames(count, fps) => {
+                    frame_count = frame_count.saturating_add(count).min(total);
+                    let rate = fps.max(1.0);
+                    *self.status.lock().await = TaskStatus::Rendering {
+                        progress: frame_count as f64 / total.max(1) as f64,
+                        fps: rate.round() as u64,
+                        encoder_fps: rate.round() as u64,
+                        estimate: total.saturating_sub(frame_count) as f64 / rate,
+                        multi_gpu: false,
+                        devices: Vec::new(),
+                    };
+                }
+                IPCEvent::MultiProgress {
+                    frames,
+                    fps,
+                    devices,
+                } => {
+                    // The coordinator reports absolute contributed frames; keep
+                    // the task counter monotonic so a stale or reordered update
+                    // cannot move progress backwards.
+                    let frames = frames.min(total);
+                    frame_count = frame_count.max(frames);
+                    let mut status = self.status.lock().await;
+                    if let TaskStatus::Rendering {
+                        progress,
+                        fps: status_fps,
+                        encoder_fps,
+                        estimate,
+                        multi_gpu,
+                        devices: status_devices,
+                    } = &mut *status
+                    {
+                        let rate = fps.max(1.0);
+                        *progress = frame_count as f64 / total.max(1) as f64;
+                        *status_fps = fps.round() as u64;
+                        *encoder_fps = fps.round() as u64;
+                        *estimate = total.saturating_sub(frame_count) as f64 / rate;
+                        *multi_gpu = true;
+                        *status_devices = devices;
                     }
                 }
                 IPCEvent::Done(duration) => {
                     let output = child.wait_with_output().await?;
                     let stdout = String::from_utf8(output.stdout)
                         .unwrap_or_else(|_| "Invalid output".to_owned());
-                    let stderr = String::from_utf8(output.stderr)
+                    let stderr = String::from_utf8(stderr_reader.await??)
                         .unwrap_or_else(|_| "Invalid output".to_owned());
+                    if !output.status.success() {
+                        *self.status.lock().await = TaskStatus::Failed { error: stderr };
+                        return Ok(());
+                    }
                     *self.status.lock().await = TaskStatus::Done {
                         duration,
                         output: format!("[STDOUT]\n{stdout}\n\n[STDERR]\n{stderr}"),
@@ -227,18 +288,21 @@ impl Task {
                         .output();
                 }
                 let _ = child.kill().await;
+                let _ = child.wait().await;
+                stderr_reader.abort();
                 *self.status.lock().await = TaskStatus::Canceled;
                 return Ok(());
             }
         }
 
         let output = child.wait_with_output().await?;
+        let stderr = stderr_reader.await??;
         if !output.status.success() {
             *self.status.lock().await = TaskStatus::Failed {
                 error: format!(
                     "Child process exited abnormally ({:?})\n\n{}",
                     output.status.code(),
-                    String::from_utf8(output.stderr)?
+                    String::from_utf8(stderr)?
                 ),
             };
             return Ok(());

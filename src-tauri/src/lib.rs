@@ -11,6 +11,8 @@ mod preview;
 mod av1_level;
 pub mod render;
 mod vulkan_encode;
+mod multi_gpu;
+mod multi_gpu_schedule;
 pub mod vulkan_video;
 mod vulkan_readback;
 mod task;
@@ -96,6 +98,9 @@ pub async fn run() -> Result<()> {
         match std::env::args().skip(1).next().as_deref() {
             Some("render") => {
                 run_wrapped(render::main()).await;
+            }
+            Some("render-worker") => {
+                run_wrapped(multi_gpu::worker_main()).await;
             }
             Some("preview") => {
                 run_wrapped(preview::main()).await;

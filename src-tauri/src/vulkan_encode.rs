@@ -211,6 +211,8 @@ struct DpbSlot {
     image: vk::Image,
     memory: vk::DeviceMemory,
     view: vk::ImageView,
+    // Shared DPB images use array layers; layer zero owns the shared handles.
+    layer: u32,
 }
 
 /// Append `leaf` to the end of `base`'s pNext chain.
@@ -349,6 +351,55 @@ enum H264EncodeResult {
 pub(crate) enum VulkanVideoCodec {
     H264,
     AV1,
+}
+
+pub(crate) const H264_PROBE_FRAMES: u64 = 40;
+
+pub(crate) fn h264_probe_color(frame: u64) -> [u8; 3] {
+    // Repeated pictures exercise reference reuse; changes exercise residuals.
+    const COLORS: [[u8; 3]; 6] = [
+        [255, 0, 0], [0, 255, 0], [0, 0, 255],
+        [255, 255, 255], [0, 0, 0], [0, 255, 255],
+    ];
+    COLORS[(frame / 4 % COLORS.len() as u64) as usize]
+}
+
+/// Decode the actual async path and check colors as well as frame count.
+/// A decoder can accept a structurally valid stream with corrupt DPB pixels.
+pub(crate) fn verify_h264_probe(
+    ffmpeg: &str, input: &std::path::Path, fps: u32, width: u32, height: u32,
+) -> anyhow::Result<()> {
+    use anyhow::{ensure, Context};
+    use std::{process::Stdio, time::{Duration, Instant}};
+    let pixels = tempfile::NamedTempFile::new()?;
+    let errors = tempfile::NamedTempFile::new()?;
+    let mut child = crate::render::cmd_hidden(ffmpeg)
+        .args(["-v", "error", "-xerror", "-err_detect", "explode", "-f", "h264", "-r"])
+        .arg(fps.to_string()).arg("-i").arg(input)
+        .arg("-vf").arg(format!("crop={width}:{height}:0:0,scale=2:2:flags=area"))
+        .args(["-pix_fmt", "rgb24", "-f", "rawvideo", "pipe:1"])
+        .stdin(Stdio::null()).stdout(Stdio::from(pixels.reopen()?))
+        .stderr(Stdio::from(errors.reopen()?)).spawn().context("start Vulkan probe decoder")?;
+    let deadline = Instant::now() + Duration::from_secs(15);
+    let status = loop {
+        if let Some(status) = child.try_wait()? { break status; }
+        if Instant::now() >= deadline {
+            let _ = child.kill(); let _ = child.wait();
+            anyhow::bail!("Vulkan probe decoder timed out");
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    ensure!(status.success(), "Vulkan bitstream decode test failed: {}", std::fs::read_to_string(errors.path())?);
+    let pixels = std::fs::read(pixels.path())?;
+    ensure!(pixels.len() == H264_PROBE_FRAMES as usize * 12,
+        "Vulkan probe frame count mismatch: {} decoded bytes", pixels.len());
+    for (frame, colors) in pixels.chunks_exact(12).enumerate() {
+        let expected = h264_probe_color(frame as u64);
+        ensure!(colors.chunks_exact(3).all(|pixel| pixel.iter().zip(expected)
+            .all(|(&actual, expected)| actual.abs_diff(expected) <= 32)),
+            "Vulkan probe color mismatch in frame {frame}: {colors:?}, expected {expected:?}");
+    }
+    Ok(())
 }
 
 pub(crate) struct VulkanVideoEncoder {
@@ -550,6 +601,7 @@ impl VulkanVideoEncoder {
         let max_coded_w = caps.max_coded_extent.width;
         let max_coded_h = caps.max_coded_extent.height;
         let max_dpb = caps.max_dpb_slots;
+        let shared_dpb = !caps.flags.contains(vk::VideoCapabilityFlagsKHR::SEPARATE_REFERENCE_IMAGES);
         // Drop the pNext chain borrow so we can read h264_caps.
         let _ = caps;
 
@@ -795,6 +847,7 @@ impl VulkanVideoEncoder {
                 video_queue_family,
                 &profile,
                 picture_format,
+                shared_dpb,
             )
         }?;
 
@@ -841,7 +894,7 @@ impl VulkanVideoEncoder {
         // Independent submit resources for the asynchronous H.264 path.  With
         // two slots the encoder can hold two frames in flight; the caller
         // collects the oldest fence before submitting a third frame.
-        const ASYNC_SLOT_COUNT: usize = 2;
+        const ASYNC_SLOT_COUNT: usize = 4;
         let mut async_slots: Vec<AsyncEncodeSlot> = Vec::with_capacity(ASYNC_SLOT_COUNT);
         for _ in 0..ASYNC_SLOT_COUNT {
             let Some((bitstream_buffer, bitstream_memory, bitstream_ptr)) = (unsafe {
@@ -1035,6 +1088,7 @@ impl VulkanVideoEncoder {
                     None,
                     0,
                     0,
+                    vk::Semaphore::null(),
                 )? {
                     H264EncodeResult::Ready { bitstream, is_idr } => Some((bitstream, is_idr)),
                     H264EncodeResult::Submitted { .. } => None,
@@ -1226,6 +1280,7 @@ impl VulkanVideoEncoder {
         is_idr: bool,
         source_slot: usize,
         frame_index: u64,
+        wait_semaphore: vk::Semaphore,
     ) -> Option<()> {
         let query_pool = self.async_slots[slot_idx].query_pool;
         unsafe { device.cmd_end_query(cb, query_pool, 0) };
@@ -1240,7 +1295,13 @@ impl VulkanVideoEncoder {
         unsafe {
             device.reset_fences(&[fence]).ok()?;
             let command_buffers = [cb];
-            let submit = vk::SubmitInfo::default().command_buffers(&command_buffers);
+            let wait_semaphores = [wait_semaphore];
+            let wait_stages = [vk::PipelineStageFlags::ALL_COMMANDS];
+            let wait_count = usize::from(wait_semaphore != vk::Semaphore::null());
+            let submit = vk::SubmitInfo::default()
+                .wait_semaphores(&wait_semaphores[..wait_count])
+                .wait_dst_stage_mask(&wait_stages[..wait_count])
+                .command_buffers(&command_buffers);
             if let Err(e) = device.queue_submit(encode_queue, &[submit], fence) {
                 eprintln!("[vulkan-encode] async vkQueueSubmit failed: {e:?}");
                 return None;
@@ -1272,6 +1333,7 @@ impl VulkanVideoEncoder {
         source_slot: usize,
         frame_index: u64,
         force_keyframe: bool,
+        wait_semaphore: vk::Semaphore,
     ) -> Option<()> {
         if self.poisoned || self.codec != VulkanVideoCodec::H264 {
             return None;
@@ -1289,6 +1351,7 @@ impl VulkanVideoEncoder {
                 Some(slot_idx),
                 source_slot,
                 frame_index,
+                wait_semaphore,
             )?
         } {
             H264EncodeResult::Submitted { .. } => Some(()),
@@ -1385,6 +1448,7 @@ impl VulkanVideoEncoder {
         async_slot: Option<usize>,
         async_source_slot: usize,
         frame_index: u64,
+        wait_semaphore: vk::Semaphore,
     ) -> Option<H264EncodeResult> {
         let is_idr = self.force_idr || force_keyframe || self.frame_num == 0;
         if is_idr {
@@ -1422,13 +1486,39 @@ impl VulkanVideoEncoder {
         };
 
         // --- DPB setup ---
+        // Queue submission order alone does not make reconstructed pictures
+        // visible to the next encode. Retire reads before reusing a DPB image,
+        // and publish writes before reading it as the next frame's reference.
+        let first_picture = self.idr_num == 0 && self.frame_num == 0;
+        let barriers: Vec<_> = self.dpb_slots.iter().map(|slot| {
+            vk::ImageMemoryBarrier::default()
+                .src_access_mask(if first_picture { vk::AccessFlags::empty() } else {
+                    vk::AccessFlags::MEMORY_READ | vk::AccessFlags::MEMORY_WRITE
+                })
+                .dst_access_mask(vk::AccessFlags::MEMORY_READ | vk::AccessFlags::MEMORY_WRITE)
+                .old_layout(if first_picture { vk::ImageLayout::UNDEFINED } else {
+                    vk::ImageLayout::VIDEO_ENCODE_DPB_KHR
+                })
+                .new_layout(vk::ImageLayout::VIDEO_ENCODE_DPB_KHR)
+                .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                .image(slot.image)
+                .subresource_range(vk::ImageSubresourceRange {
+                    aspect_mask: vk::ImageAspectFlags::COLOR,
+                    base_mip_level: 0, level_count: 1, base_array_layer: slot.layer, layer_count: 1,
+                })
+        }).collect();
+        unsafe { device.cmd_pipeline_barrier(
+            cb, vk::PipelineStageFlags::ALL_COMMANDS, vk::PipelineStageFlags::ALL_COMMANDS,
+            vk::DependencyFlags::empty(), &[], &[], &barriers,
+        ) };
         let setup_dpb_idx = self.cur_dpb_idx;
         let ref_dpb_idx = 1 - self.cur_dpb_idx;
 
         // Reference info for the reconstructed (setup) picture.
         let mut setup_ref_info: StdVideoEncodeH264ReferenceInfo = unsafe { std::mem::zeroed() };
         setup_ref_info.FrameNum = frame_num;
-        setup_ref_info.PicOrderCnt = (frame_num * 2) as i32;
+        setup_ref_info.PicOrderCnt = (self.frame_num * 2) as i32;
         setup_ref_info.primary_pic_type = if is_idr {
             StdVideoH264PictureType_STD_VIDEO_H264_PICTURE_TYPE_IDR
         } else {
@@ -1444,7 +1534,7 @@ impl VulkanVideoEncoder {
                 width: self.width,
                 height: self.height,
             })
-            .base_array_layer(0)
+            .base_array_layer(self.dpb_slots[setup_dpb_idx].layer)
             .image_view_binding(self.dpb_slots[setup_dpb_idx].view);
 
         let setup_slot = vk::VideoReferenceSlotInfoKHR::default()
@@ -1459,13 +1549,17 @@ impl VulkanVideoEncoder {
         let ref_slot;
 
         let mut begin_ref_slots: Vec<vk::VideoReferenceSlotInfoKHR<'_>> = Vec::new();
-        // Always include the setup slot in begin coding.
-        begin_ref_slots.push(setup_slot);
+        // Bind the reconstruction resource without claiming it already holds
+        // the picture that this command is about to encode.
+        begin_ref_slots.push(vk::VideoReferenceSlotInfoKHR::default()
+            .slot_index(-1).picture_resource(&setup_picture_resource));
 
         if !is_idr {
             ref_ref_info.FrameNum = prev_frame_num;
-            ref_ref_info.PicOrderCnt = (prev_frame_num * 2) as i32;
-            ref_ref_info.primary_pic_type = StdVideoH264PictureType_STD_VIDEO_H264_PICTURE_TYPE_P;
+            ref_ref_info.PicOrderCnt = (self.frame_num.wrapping_sub(1) * 2) as i32;
+            ref_ref_info.primary_pic_type = if self.frame_num == 1 {
+                StdVideoH264PictureType_STD_VIDEO_H264_PICTURE_TYPE_IDR
+            } else { StdVideoH264PictureType_STD_VIDEO_H264_PICTURE_TYPE_P };
 
             ref_dpb_info =
                 vk::VideoEncodeH264DpbSlotInfoKHR::default().std_reference_info(&ref_ref_info);
@@ -1476,7 +1570,7 @@ impl VulkanVideoEncoder {
                     width: self.width,
                     height: self.height,
                 })
-                .base_array_layer(0)
+                .base_array_layer(self.dpb_slots[ref_dpb_idx].layer)
                 .image_view_binding(self.dpb_slots[ref_dpb_idx].view);
 
             ref_slot = vk::VideoReferenceSlotInfoKHR::default()
@@ -1541,7 +1635,7 @@ impl VulkanVideoEncoder {
             StdVideoH264PictureType_STD_VIDEO_H264_PICTURE_TYPE_P
         };
         std_pic_info.frame_num = frame_num;
-        std_pic_info.PicOrderCnt = (frame_num * 2) as i32;
+        std_pic_info.PicOrderCnt = (self.frame_num * 2) as i32;
         std_pic_info.pRefLists = if is_idr { ptr::null() } else { &ref_lists };
 
         // Slice header.
@@ -1614,6 +1708,7 @@ impl VulkanVideoEncoder {
                 is_idr,
                 async_source_slot,
                 frame_index,
+                wait_semaphore,
             )?;
             H264EncodeResult::Submitted { slot: slot_idx }
         } else {
@@ -1921,6 +2016,7 @@ impl VulkanVideoEncoder {
                 video_queue_family,
                 &profile,
                 av1_picture_format(is_444),
+                false,
             )
         }?;
 
@@ -2067,7 +2163,7 @@ impl VulkanVideoEncoder {
                 width: self.width,
                 height: self.height,
             })
-            .base_array_layer(0)
+            .base_array_layer(self.dpb_slots[setup_dpb_idx].layer)
             .image_view_binding(self.dpb_slots[setup_dpb_idx].view);
 
         let mut setup_slot = vk::VideoReferenceSlotInfoKHR::default()
@@ -2105,7 +2201,7 @@ impl VulkanVideoEncoder {
                     width: self.width,
                     height: self.height,
                 })
-                .base_array_layer(0)
+                .base_array_layer(self.dpb_slots[ref_dpb_idx].layer)
                 .image_view_binding(self.dpb_slots[ref_dpb_idx].view);
             ref_slot = vk::VideoReferenceSlotInfoKHR::default()
                 .slot_index(ref_dpb_idx as i32)
@@ -2879,9 +2975,8 @@ unsafe fn bind_session_memory(
 
 /// Allocate two DPB (Decoded Picture Buffer) slots for video encode.
 ///
-/// Each slot gets an image in the session's reference format with
-/// `VIDEO_ENCODE_DPB` usage plus an image view.  On failure, destroys the
-/// partially-created slots; the caller's `ConstructionGuard` owns the rest.
+/// Use layers of one image if separate reference images are unsupported.
+/// On failure, destroy partially created slots.
 unsafe fn allocate_dpb_slots(
     device: &ash::Device,
     instance: &ash::Instance,
@@ -2891,31 +2986,25 @@ unsafe fn allocate_dpb_slots(
     video_queue_family: u32,
     profile: &vk::VideoProfileInfoKHR<'_>,
     format: vk::Format,
+    shared: bool,
 ) -> Option<Vec<DpbSlot>> {
-    let mut dpb_slots = Vec::new();
-    for i in 0..2 {
-        let dpb = unsafe {
-            create_dpb_image(
-                device,
-                instance,
-                physical_device,
-                width,
-                height,
-                video_queue_family,
-                profile,
-                format,
-            )
-        };
-        let Some(dpb) = dpb else {
-            eprintln!("[vulkan-encode] DPB image {i} creation failed");
-            for slot in &dpb_slots {
-                unsafe { destroy_dpb_slot(device, slot) };
-            }
+    let mut slots = Vec::with_capacity(2);
+    for index in 0..2 {
+        let slot = unsafe { create_dpb_image(device, instance, physical_device,
+            width, height, video_queue_family, profile, format, if shared { 2 } else { 1 }) };
+        let Some(slot) = slot else {
+            for slot in &slots { unsafe { destroy_dpb_slot(device, slot) }; }
             return None;
         };
-        dpb_slots.push(dpb);
+        if shared {
+            let second = DpbSlot { image: slot.image, memory: slot.memory,
+                view: slot.view, layer: 1 };
+            return Some(vec![slot, second]);
+        }
+        debug_assert_eq!(index, slots.len());
+        slots.push(slot);
     }
-    Some(dpb_slots)
+    Some(slots)
 }
 
 /// Allocate a host-visible, host-coherent mapped buffer for encoded bitstream
@@ -3027,11 +3116,15 @@ unsafe fn create_encode_query_pool(
 ) -> Option<vk::QueryPool> {
     let mut encode_feedback_info = vk::QueryPoolVideoEncodeFeedbackCreateInfoKHR::default()
         .encode_feedback_flags(vk::VideoEncodeFeedbackFlagsKHR::BITSTREAM_BYTES_WRITTEN);
-    let qp_info = vk::QueryPoolCreateInfo::default()
+    // Do not push the borrowed profile onto another pNext chain. ash's
+    // push_next splices its *tail*, which is the caller's H.264 profile, into
+    // our stack-local feedback struct. Reusing that profile for async slots
+    // then traverses a dangling pointer (AMD can loop inside query creation).
+    encode_feedback_info.p_next = (profile_for_query as *const vk::VideoProfileInfoKHR<'_>).cast();
+    let mut qp_info = vk::QueryPoolCreateInfo::default()
         .query_type(vk::QueryType::VIDEO_ENCODE_FEEDBACK_KHR)
-        .query_count(1)
-        .push_next(&mut encode_feedback_info)
-        .push_next(profile_for_query);
+        .query_count(1);
+    qp_info.p_next = (&encode_feedback_info as *const vk::QueryPoolVideoEncodeFeedbackCreateInfoKHR<'_>).cast();
     match unsafe { device.create_query_pool(&qp_info, None) } {
         Ok(q) => Some(q),
         Err(e) => {
@@ -3052,6 +3145,7 @@ unsafe fn create_dpb_image(
     profile: &vk::VideoProfileInfoKHR<'_>,
     // Must match the session's `reference_picture_format`.
     format: vk::Format,
+    layers: u32,
 ) -> Option<DpbSlot> {
     let mut profile_list =
         vk::VideoProfileListInfoKHR::default().profiles(std::slice::from_ref(profile));
@@ -3065,7 +3159,7 @@ unsafe fn create_dpb_image(
             depth: 1,
         })
         .mip_levels(1)
-        .array_layers(1)
+        .array_layers(layers)
         .samples(vk::SampleCountFlags::TYPE_1)
         .tiling(vk::ImageTiling::OPTIMAL)
         .usage(vk::ImageUsageFlags::VIDEO_ENCODE_DPB_KHR)
@@ -3108,14 +3202,14 @@ unsafe fn create_dpb_image(
 
     let view_info = vk::ImageViewCreateInfo::default()
         .image(image)
-        .view_type(vk::ImageViewType::TYPE_2D)
+        .view_type(if layers > 1 { vk::ImageViewType::TYPE_2D_ARRAY } else { vk::ImageViewType::TYPE_2D })
         .format(format)
         .subresource_range(vk::ImageSubresourceRange {
             aspect_mask: vk::ImageAspectFlags::COLOR,
             base_mip_level: 0,
             level_count: 1,
             base_array_layer: 0,
-            layer_count: 1,
+            layer_count: layers,
         });
     let view = match unsafe { device.create_image_view(&view_info, None) } {
         Ok(v) => v,
@@ -3132,11 +3226,13 @@ unsafe fn create_dpb_image(
         image,
         memory,
         view,
+        layer: 0,
     })
 }
 
 /// Destroy a DPB slot (view, image, memory).
 unsafe fn destroy_dpb_slot(device: &ash::Device, slot: &DpbSlot) {
+    if slot.layer != 0 { return; }
     unsafe {
         device.destroy_image_view(slot.view, None);
         device.destroy_image(slot.image, None);
