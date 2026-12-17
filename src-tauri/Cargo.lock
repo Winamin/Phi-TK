@@ -3440,7 +3440,7 @@ checksum = "68354c5c6bd36d73ff3feceb05efa59b6acb7626617f4962be322a825e61f79a"
 [[package]]
 name = "miniquad"
 version = "0.3.15"
-source = "git+https://github.com/Winamin/prpr-miniquad.git#eed917a7a90767de8c34a21cdb5ae6c4823e08ae"
+source = "git+https://github.com/Winamin/prpr-miniquad#eed917a7a90767de8c34a21cdb5ae6c4823e08ae"
 dependencies = [
  "ash 0.37.3+1.3.251",
  "ash-window",
@@ -4815,7 +4815,6 @@ checksum = "3d595e54a326bc53c1c197b32d295e14b169e3cfeaa8dc82b529f947fba6bcf5"
 [[package]]
 name = "prpr"
 version = "0.4.0"
-source = "git+https://github.com/Winamin/Phi-TK-render-lib?branch=vulkan#7c1da26c3633992a223eae34806ace6702ac5f5d"
 dependencies = [
  "anyhow",
  "arc-swap",
@@ -4897,7 +4896,6 @@ dependencies = [
 [[package]]
 name = "prpr-avc"
 version = "0.1.0"
-source = "git+https://github.com/Winamin/Phi-TK-render-lib?branch=vulkan#7c1da26c3633992a223eae34806ace6702ac5f5d"
 dependencies = [
  "anyhow",
  "tracing",
