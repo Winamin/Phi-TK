@@ -273,7 +273,7 @@ zh-CN:
 </i18n>
 
 <script setup lang="ts">
-import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue';
+import { computed, nextTick, onMounted, onUnmounted, reactive, ref, shallowRef, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 const { t } = useI18n();
 
@@ -284,6 +284,7 @@ import { getMsaaSupport } from '@/msaa';
 import type { RenderConfig } from '@/model';
 import CardCrumb from './CardCrumb.vue';
 import CardSearch from './CardSearch.vue';
+import PageCurl from './PageCurl.vue';
 import TipSwitch from './TipSwitch.vue';
 import MdSelect from './md/MdSelect.vue';
 import MdSlider from './md/MdSlider.vue';
@@ -375,52 +376,86 @@ function applySearch() {
   });
 }
 
-watch([search, activeCategory], applySearch);
+watch([search, activeCategory], applySearch, { flush: 'post' });
 
-/* One switch is two halves of the same motion: the sheet in hand defocuses on
-   f(x) = x² until it reaches `--switch-blur`, then the sheet taking over plays
-   that very animation backwards — same value, mirrored time — so its first frame
-   is exactly the frame the other ended on and the blur reads as one continuous
-   pull of focus rather than two separate effects. */
-const SWITCH_DURATION = 91;
+// Every crossed sheet moves right and wraps around the stack's trailing edge.
+const PAGE_TURN_DURATION = 320;
 type CategoryKey = (typeof categories)[number]['key'];
-const rootStyle = { '--switch-duration': `${SWITCH_DURATION}ms` };
-const defocusKey = ref<CategoryKey | null>(null);
-const focusKey = ref<CategoryKey | null>(null);
-const switchTarget = ref<CategoryKey | null>(null);
-const handoffTimers: number[] = [];
-const railActive = computed(() => switchTarget.value ?? activeCategory.value);
+const leavingKeys = ref<CategoryKey[]>([]);
+const enteringKey = ref<CategoryKey | null>(null);
+const queuedCategory = ref<CategoryKey | null>(null);
+const turningPages = shallowRef<{ key: CategoryKey; page: HTMLElement }[]>([]);
+const finishedPages = new Set<CategoryKey>();
+const reducedMotion = ref(false);
+const isTurning = computed(() => leavingKeys.value.length > 0);
+const railActive = computed(() => queuedCategory.value ?? activeCategory.value);
+let turnTimer: number | undefined;
+let motionQuery: MediaQueryList | undefined;
+
 function cardClasses(key: string) {
   return {
     'is-active': activeCategory.value === key,
-    'is-defocus': defocusKey.value === key,
-    'is-focus': focusKey.value === key,
+    'is-leaving': leavingKeys.value.includes(key as CategoryKey),
+    'is-entering': enteringKey.value === key,
   };
 }
 
 function selectCategory(key: CategoryKey) {
-  if (focusKey.value) return;
-  if (key === (switchTarget.value ?? activeCategory.value)) return;
-  switchTarget.value = key;
-  if (defocusKey.value) return;
+  if (isTurning.value) {
+    // Coalesce rapid clicks to the latest destination instead of losing input
+    // or making the user sit through a queue of intermediate pages.
+    queuedCategory.value = key === activeCategory.value ? null : key;
+    return;
+  }
+  if (key === activeCategory.value) return;
 
-  defocusKey.value = activeCategory.value;
-  handoffTimers.push(
-    window.setTimeout(() => {
-      activeCategory.value = switchTarget.value!;
-      focusKey.value = switchTarget.value;
-      defocusKey.value = null;
-      handoffTimers.push(
-        window.setTimeout(() => {
-          focusKey.value = null;
-          switchTarget.value = null;
-          handoffTimers.length = 0;
-        }, SWITCH_DURATION),
-      );
-    }, SWITCH_DURATION),
-  );
+  const from = activeIndex.value;
+  const to = categories.findIndex((cat) => cat.key === key);
+  const direction = Math.sign(to - from);
+  const cards = form.value?.querySelectorAll<HTMLElement>('.category-card');
+  const crossed = Array.from({ length: Math.abs(to - from) }, (_, i) => {
+    const index = from + i * direction;
+    return { key: categories[index].key, page: cards?.[index] };
+  }).filter((sheet): sheet is { key: CategoryKey; page: HTMLElement } => Boolean(sheet.page));
+  hit.value = null;
+  activeCategory.value = key;
+  if (reducedMotion.value || !crossed.length) return;
+
+  turningPages.value = crossed;
+  finishedPages.clear();
+  leavingKeys.value = crossed.map((sheet) => sheet.key);
+  enteringKey.value = key;
+  // The curl normally completes the turn; this also releases a hidden webview
+  // whose animation frames have been suspended.
+  turnTimer = window.setTimeout(finishPageTurn, PAGE_TURN_DURATION + 100);
 }
 
+function finishPageTurn() {
+  window.clearTimeout(turnTimer);
+  turnTimer = undefined;
+  leavingKeys.value = [];
+  enteringKey.value = null;
+  turningPages.value = [];
+  finishedPages.clear();
+  const next = queuedCategory.value;
+  queuedCategory.value = null;
+  if (next) {
+    // Flush the previous animation classes before starting another turn.
+    void nextTick(() => {
+      if (form.value?.isConnected) selectCategory(next);
+    });
+  }
+}
+
+function onPageTurnFinish(key: CategoryKey) {
+  finishedPages.add(key);
+  if (finishedPages.size === turningPages.value.length) finishPageTurn();
+}
+
+function onMotionPreferenceChange(event: MediaQueryListEvent) {
+  reducedMotion.value = event.matches;
+  if (event.matches && isTurning.value) finishPageTurn();
+}
 
 function cardDepth(key: string) {
   const index = categories.findIndex((c) => c.key === key);
@@ -428,6 +463,12 @@ function cardDepth(key: string) {
   const distance = index < 0 || active < 0 ? 0 : Math.abs(index - active);
   const depth = Math.min(FAN_LAYERS, distance);
   const owns = stripOwner(depth) === index;
+  const turningIndex = leavingKeys.value.indexOf(key as CategoryKey);
+  if (turningIndex >= 0) {
+    const offset = Math.min(FAN_LAYERS, turningIndex) * FAN_STEP;
+    return { zIndex: 600 + (leavingKeys.value.length - turningIndex) * 2, transform: 'translate(' + offset + 'px, ' + -offset + 'px)' };
+  }
+  if (key === enteringKey.value) return { zIndex: 500 };
   if (depth === 0) return { zIndex: (40 - distance) * 10 };
   const spacing = fanSpacing.value;
   return {
@@ -517,6 +558,7 @@ function sheetTab(key: string) {
 }
 
 function onPanePointerMove(e: PointerEvent) {
+  if (isTurning.value) return;
   const next = rimAt(e);
   const cur = hit.value;
   if (next?.side !== cur?.side || next?.strip !== cur?.strip) hit.value = next;
@@ -588,6 +630,9 @@ function settleIndicator() {
 watch(railActive, () => void nextTick(settleIndicator));
 
 onMounted(() => {
+  motionQuery = window.matchMedia('(prefers-reduced-motion: reduce)');
+  reducedMotion.value = motionQuery.matches;
+  motionQuery.addEventListener('change', onMotionPreferenceChange);
   /* The pane is measured rather than derived from the window: the rail's width
      follows the locale's labels, so only the pane knows what the sheet may spend.
      `contentRect` is read before paint, so the card never shows at its fallback
@@ -615,8 +660,8 @@ onUnmounted(() => {
   window.removeEventListener('resize', settleIndicator);
   for (const id of railTimers) window.clearTimeout(id);
   railTimers.length = 0;
-  for (const id of handoffTimers) window.clearTimeout(id);
-  handoffTimers.length = 0;
+  window.clearTimeout(turnTimer);
+  motionQuery?.removeEventListener('change', onMotionPreferenceChange);
   railObserver?.disconnect();
   railObserver = undefined;
   paneObserver?.disconnect();
@@ -1141,7 +1186,7 @@ async function replacePreset() {
 </script>
 
 <template>
-  <form ref="form" class="config-root" :style="rootStyle" @submit.prevent>
+  <form ref="form" class="config-root" @submit.prevent>
     <!-- ==================================================================
          Category rail.
 
@@ -1180,20 +1225,28 @@ async function replacePreset() {
       </div>
     </nav>
 
-    <div ref="paneEl" class="config-pane" :style="paneStyle" @pointermove="onPanePointerMove" @pointerleave="onPanePointerLeave" @click="onStackClick">
+    <div ref="paneEl" class="config-pane" :style="paneStyle" :aria-busy="isTurning" @pointermove="onPanePointerMove" @pointerleave="onPanePointerLeave" @click="onStackClick">
       <div
         ref="stackEl"
         class="stack-area"
-        :class="{ 'is-peek-top': peek === 'top' }"
+        :class="{ 'is-peek-top': peek === 'top', 'is-turning': isTurning }"
         :style="stackStyle">
         <div class="card-stack">
+          <PageCurl
+            v-for="(sheet, index) in turningPages"
+            :key="sheet.key"
+            :page="sheet.page"
+            :index="index"
+            :count="turningPages.length"
+            :duration="PAGE_TURN_DURATION"
+            @finish="onPageTurnFinish(sheet.key)" />
           <!-- ==================== PRESETS ==================== -->
           <section
             class="category-card"
             :class="cardClasses('preset')"
             :style="cardDepth('preset')"
             :aria-hidden="activeCategory !== 'preset' ? 'true' : undefined"
-            :inert="activeCategory !== 'preset'">
+            :inert="activeCategory !== 'preset' || isTurning">
             <span class="sheet-tab" :class="sheetTab('preset')" aria-hidden="true">
               {{ t('cat.preset') }}
             </span>
@@ -1236,7 +1289,7 @@ async function replacePreset() {
             :class="cardClasses('output')"
             :style="cardDepth('output')"
             :aria-hidden="activeCategory !== 'output' ? 'true' : undefined"
-            :inert="activeCategory !== 'output'">
+            :inert="activeCategory !== 'output' || isTurning">
             <span class="sheet-tab" :class="sheetTab('output')" aria-hidden="true">
               {{ t('cat.output') }}
             </span>
@@ -1331,7 +1384,7 @@ async function replacePreset() {
             :class="cardClasses('recording')"
             :style="cardDepth('recording')"
             :aria-hidden="activeCategory !== 'recording' ? 'true' : undefined"
-            :inert="activeCategory !== 'recording'">
+            :inert="activeCategory !== 'recording' || isTurning">
             <span class="sheet-tab" :class="sheetTab('recording')" aria-hidden="true">
               {{ t('cat.recording') }}
             </span>
@@ -1388,7 +1441,7 @@ async function replacePreset() {
             :class="cardClasses('game')"
             :style="cardDepth('game')"
             :aria-hidden="activeCategory !== 'game' ? 'true' : undefined"
-            :inert="activeCategory !== 'game'">
+            :inert="activeCategory !== 'game' || isTurning">
             <span class="sheet-tab" :class="sheetTab('game')" aria-hidden="true">
               {{ t('cat.game') }}
             </span>
@@ -1443,7 +1496,7 @@ async function replacePreset() {
             :class="cardClasses('graphics')"
             :style="cardDepth('graphics')"
             :aria-hidden="activeCategory !== 'graphics' ? 'true' : undefined"
-            :inert="activeCategory !== 'graphics'">
+            :inert="activeCategory !== 'graphics' || isTurning">
             <span class="sheet-tab" :class="sheetTab('graphics')" aria-hidden="true">
               {{ t('cat.graphics') }}
             </span>
@@ -1528,7 +1581,7 @@ async function replacePreset() {
             :class="cardClasses('player')"
             :style="cardDepth('player')"
             :aria-hidden="activeCategory !== 'player' ? 'true' : undefined"
-            :inert="activeCategory !== 'player'">
+            :inert="activeCategory !== 'player' || isTurning">
             <span class="sheet-tab" :class="sheetTab('player')" aria-hidden="true">
               {{ t('cat.player') }}
             </span>
@@ -1580,7 +1633,7 @@ async function replacePreset() {
             :class="cardClasses('debug')"
             :style="cardDepth('debug')"
             :aria-hidden="activeCategory !== 'debug' ? 'true' : undefined"
-            :inert="activeCategory !== 'debug'">
+            :inert="activeCategory !== 'debug' || isTurning">
             <span class="sheet-tab" :class="sheetTab('debug')" aria-hidden="true">
               {{ t('cat.debug') }}
             </span>
@@ -1854,17 +1907,7 @@ async function replacePreset() {
   color: rgb(var(--mdui-color-on-surface));
 }
 
-/* ---------- Card stack ----------
-   One card per destination, stacked like sheets: the active card sits at the front
-   and the others fan out behind it, up and to the right — the direction the pages of
-   a stack actually lean. Switching a destination moves every sheet on the same
-   spring; the overlap itself is what says "these are alternatives", not "this is a
-   long page".
-
-   The box is inset by `FAN_GUTTER` at the top and on the trailing edge: that is the
-   room the fan needs at rest. A peek leans the back sheets a little past the inset —
-   paper leaving the edge of the stack is the point of the gesture — while the front
-   sheet stays exactly on the box. */
+/* The outgoing sheet curls over the next card while the paper fan stays behind. */
 .stack-area {
   position: relative;
   /* Width comes from the script (see `cardWidth`: the pane's width less the rim), so
@@ -1901,38 +1944,26 @@ async function replacePreset() {
      the front one carries no transform at all. */
   @include mo.spatial((transform, box-shadow), $speed: slow);
 
-  /* How far a sheet defocuses during a hand-off. Blur is the one thing that can
-     hold the eye across a swap: the sheet leaving keeps its place and its ink, it
-     just loses resolution, so the sheet arriving does not have to fade in beside
-     it — it simply comes back into focus. */
-  --switch-blur: 6px;
 }
 
-/* f(x) = x², sampled: CSS cannot declare a curve by formula, and `linear()` is
-   the only easing that can bend this sharply without a cubic-bezier guess. The
-   slow start is the point — the sheet stays readable through the first third of
-   the hand-off, then lets go all at once. */
-@keyframes card-defocus {
-  from {
-    filter: blur(0);
+.stack-area.is-turning .category-card {
+  pointer-events: none;
+}
+
+.category-card.is-leaving {
+  will-change: transform, clip-path, filter;
+  transition: none;
+}
+
+.category-card.is-entering {
+  transition: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .category-card {
+    transition: none !important;
   }
-  to {
-    filter: blur(var(--switch-blur));
-  }
 }
-
-.category-card.is-defocus {
-  animation: card-defocus var(--switch-duration, 180ms)
-    linear(0, 0.0156 12.5%, 0.0625 25%, 0.1406 37.5%, 0.25 50%, 0.3906 62.5%, 0.5625 75%, 0.7656 87.5%, 1)
-    forwards;
-}
-
-.category-card.is-focus {
-  animation: card-defocus var(--switch-duration, 180ms)
-    linear(0, 0.0156 12.5%, 0.0625 25%, 0.1406 37.5%, 0.25 50%, 0.3906 62.5%, 0.5625 75%, 0.7656 87.5%, 1)
-    reverse forwards;
-}
-
 .category-card.is-active {
   box-shadow: var(--mdui-elevation-level2);
 }
@@ -1945,11 +1976,11 @@ async function replacePreset() {
   pointer-events: none;
 }
 
-.category-card:not(.is-active) > * {
+.category-card:not(.is-active):not(.is-leaving) > * {
   visibility: hidden;
 }
 
-.category-card:not(.is-active) .settings-scroll {
+.category-card:not(.is-active):not(.is-leaving) .settings-scroll {
   overflow: hidden;
 }
 
