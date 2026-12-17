@@ -12,19 +12,20 @@ use std::{collections::BTreeMap, time::Duration};
 pub(super) struct Progress {
     pub jobs: BTreeMap<u64, Segment>,
     total: u64,
-    completed: [u64; 2],
-    busy: [Duration; 2],
-    names: [String; 2],
+    completed: Vec<u64>,
+    busy: Vec<Duration>,
+    names: Vec<String>,
     dirty: bool,
 }
 
 impl Progress {
-    pub fn new(total: u64, names: [String; 2]) -> Self {
+    pub fn new(total: u64, names: Vec<String>) -> Self {
+        let devices = names.len();
         Self {
             jobs: BTreeMap::new(),
             total,
-            completed: [0; 2],
-            busy: [Duration::ZERO; 2],
+            completed: vec![0; devices],
+            busy: vec![Duration::ZERO; devices],
             names,
             dirty: true,
         }
@@ -35,23 +36,27 @@ impl Progress {
     }
 
     /// Frames contributed so far, including the in-flight work of each GPU.
-    pub fn visible_frames(&self, workers: &[Option<Worker>; 2]) -> u64 {
-        let frames: u64 = workers
-            .iter()
-            .enumerate()
-            .map(|(index, worker)| {
-                let active = worker.as_ref().and_then(|w| w.active.as_ref());
-                self.completed[index] + active.map_or(0, |a| a.frames)
+    pub fn visible_frames(&self, workers: &[Option<Worker>]) -> u64 {
+        let frames: u64 = (0..self.completed.len())
+            .map(|index| {
+                let active = workers
+                    .get(index)
+                    .and_then(|worker| worker.as_ref())
+                    .and_then(|worker| worker.active.as_ref());
+                self.completed[index] + active.map_or(0, |active| active.frames)
             })
             .sum();
         frames.min(self.total)
     }
+
     pub fn is_complete(&self) -> bool {
         self.completed() == self.total
     }
+
     pub fn changed(&mut self) {
         self.dirty = true;
     }
+
     pub fn add_busy(&mut self, index: usize, elapsed: Duration) {
         self.busy[index] += elapsed;
     }
@@ -72,37 +77,44 @@ impl Progress {
         Ok(())
     }
 
-    pub fn publish(&mut self, workers: &[Option<Worker>; 2], schedule: &RenderSchedule) {
+    pub fn publish(&mut self, workers: &[Option<Worker>], schedule: &RenderSchedule) {
         if !std::mem::take(&mut self.dirty) {
             return;
         }
-        // Frames this GPU is expected to render: committed frames plus any
-        // active block and (for the helper) the tail still reserved for it.
-        // The primary owns everything the helper will not take.
-        let helper_active = workers[1]
-            .as_ref()
-            .and_then(|w| w.active.as_ref())
-            .map_or(0, |a| a.job.len());
-        let helper_reserved = if schedule.helper_accepting_tail() {
-            schedule.helper_tail_len()
-        } else {
-            0
-        };
-        let helper_assigned = self.completed[1] + helper_active + helper_reserved;
-        let assigned = [self.total.saturating_sub(helper_assigned), helper_assigned];
+        // Frames each auxiliary device is expected to render: committed
+        // frames plus its active block and the tail still reserved for it.
+        // The primary owns everything the others will not take (including
+        // recovered work and any still-unassigned remainder).
+        let devices_count = self.names.len();
+        let mut assigned = vec![0u64; devices_count];
+        let mut auxiliary = 0u64;
+        for index in 1..devices_count {
+            let active = workers
+                .get(index)
+                .and_then(|worker| worker.as_ref())
+                .and_then(|worker| worker.active.as_ref())
+                .map_or(0, |active| active.job.len());
+            let reserved = schedule.device_reserved_len(index);
+            let value = self.completed[index]
+                .saturating_add(active)
+                .saturating_add(reserved);
+            assigned[index] = value;
+            auxiliary = auxiliary.saturating_add(value);
+        }
+        if devices_count > 0 {
+            assigned[0] = self.total.saturating_sub(auxiliary);
+        }
 
         let mut frames = 0;
         let mut fps = 0.0;
-        let devices = workers
-            .iter()
-            .enumerate()
-            .map(|(index, worker)| {
-                let active = worker.as_ref().and_then(|w| w.active.as_ref());
+        let devices = (0..devices_count)
+            .map(|index| {
+                let worker = workers.get(index).and_then(|worker| worker.as_ref());
+                let active = worker.and_then(|worker| worker.active.as_ref());
                 let contributed = self.completed[index] + active.map_or(0, |a| a.frames);
                 let rate = worker
-                    .as_ref()
                     .filter(|_| active.is_some())
-                    .map_or(0.0, |w| w.fps);
+                    .map_or(0.0, |worker| worker.fps);
                 frames += contributed;
                 fps += rate;
                 DeviceProgress {
@@ -130,8 +142,22 @@ impl Progress {
 
     pub fn report(&self, wall: Duration) {
         let seconds = wall.as_secs_f64();
-        info!("Multi-GPU: segment rendering finished in {:.2}s; GPU 0 {} frames, busy {:.2}s ({:.0}%); GPU 1 {} frames, busy {:.2}s ({:.0}%)",
-            seconds, self.completed[0], self.busy[0].as_secs_f64(), 100.0*self.busy[0].as_secs_f64()/seconds.max(1e-9),
-            self.completed[1], self.busy[1].as_secs_f64(), 100.0*self.busy[1].as_secs_f64()/seconds.max(1e-9));
+        let details = (0..self.completed.len())
+            .map(|index| {
+                let busy = self.busy[index].as_secs_f64();
+                format!(
+                    "GPU {} {} frames, busy {:.2}s ({:.0}%)",
+                    index,
+                    self.completed[index],
+                    busy,
+                    100.0 * busy / seconds.max(1e-9)
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("; ");
+        info!(
+            "Multi-GPU: segment rendering finished in {:.2}s; {}",
+            seconds, details
+        );
     }
 }

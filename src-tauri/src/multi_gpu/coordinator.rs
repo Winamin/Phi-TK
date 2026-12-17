@@ -14,7 +14,6 @@ use std::{
 };
 
 const PRIMARY: usize = 0;
-const HELPER: usize = 1;
 const PREFLIGHT_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// Coordinates process lifetime, scheduling decisions and completed segments.
@@ -23,7 +22,7 @@ struct Coordinator {
     prepared: PreparedRender,
     schedule: RenderSchedule,
     progress: Progress,
-    ready: [bool; 2],
+    ready: Vec<bool>,
     started: Instant,
     progress_step: u64,
     next_progress_log: u64,
@@ -58,14 +57,19 @@ impl PreparedRender {
 
 impl Coordinator {
     fn new(prepared: PreparedRender) -> Self {
-        let schedule = RenderSchedule::new(prepared.total, prepared.params.config.fps as u64);
+        let device_count = prepared.workers.len();
+        let schedule = RenderSchedule::new(
+            prepared.total,
+            prepared.params.config.fps as u64,
+            device_count,
+        );
         let progress = Progress::new(prepared.total, prepared.device_names.clone());
         let progress_step = (prepared.total / 10).max(1);
         Self {
             prepared,
             schedule,
             progress,
-            ready: [false; 2],
+            ready: vec![false; device_count],
             started: Instant::now(),
             progress_step,
             next_progress_log: progress_step,
@@ -78,13 +82,16 @@ impl Coordinator {
         mut mux: OutputMux,
         finish_audio: &mut dyn FnMut() -> Result<()>,
     ) -> Result<()> {
-        info!("Multi-GPU: primary sample + helper half started; live rates rebalance the tail");
+        info!(
+            "Multi-GPU: {} devices, primary sample + parallel regions started; live rates rebalance the tail",
+            self.prepared.workers.len()
+        );
         crate::ipc::client::send(IPCEvent::StartRender(self.prepared.total));
         self.progress.publish(&self.prepared.workers, &self.schedule);
         while !self.progress.is_complete() {
             self.receive_event()?;
             self.check_workers()?;
-            self.settle_helper();
+            self.settle_auxiliaries();
             self.assign_idle()?;
             self.progress.publish(&self.prepared.workers, &self.schedule);
             mux.pump(self.schedule.mux_ready, &self.progress.jobs, finish_audio)?;
@@ -103,7 +110,7 @@ impl Coordinator {
     }
 
     /// Emit the single-GPU `Rendering:` progress shape from frames actually in
-    /// flight across both devices, every 10% of the output. The log dashboard
+    /// flight across all devices, every 10% of the output. The log dashboard
     /// reconstructs its progress chart from these lines.
     fn log_progress(&mut self) {
         let done = self.progress.visible_frames(&self.prepared.workers);
@@ -141,8 +148,8 @@ impl Coordinator {
         );
         let worker = self.prepared.workers[index].as_mut();
         let Some(worker) = worker else {
-            return Ok(());
-        }; // stopped worker's queued events
+            return Ok(()); // stopped worker's queued events
+        };
         worker.last_event = Instant::now();
         match event {
             Event::Ready { device, probed } => {
@@ -169,8 +176,8 @@ impl Coordinator {
                 preparation,
                 seconds,
             } => self.complete(index, job, preparation, seconds)?,
-            Event::Failed(error) if index == HELPER => self.stop_helper(&error),
-            Event::Failed(error) => bail!("primary GPU failed: {error}"),
+            Event::Failed(error) if index == PRIMARY => bail!("primary GPU failed: {error}"),
+            Event::Failed(error) => self.stop_auxiliary(index, &error),
         }
         Ok(())
     }
@@ -196,11 +203,7 @@ impl Coordinator {
         let elapsed = worker.complete(job, seconds)?;
         self.progress.commit(index, job, elapsed)?;
         let rate = job.len() as f64 / seconds.max(1e-9);
-        if index == PRIMARY {
-            self.schedule.primary_completed(rate, preparation);
-        } else {
-            self.schedule.helper_completed(rate, preparation);
-        }
+        self.schedule.completed(index, rate, preparation);
         info!(
             "Multi-GPU: GPU {} segment [{}..{}) {:.1} fps, pre-roll {:.2}s, total {}/{}",
             index,
@@ -223,54 +226,65 @@ impl Coordinator {
             .as_mut()
             .context("primary GPU unavailable")?
             .poll_alive()?;
-        if let Some(worker) = self.prepared.workers[HELPER].as_mut() {
-            if let Err(error) = worker.poll_alive() {
-                self.stop_helper(&format!("{error:#}"));
+        let mut failed = None;
+        for index in 1..self.prepared.workers.len() {
+            if let Some(worker) = self.prepared.workers[index].as_mut() {
+                if let Err(error) = worker.poll_alive() {
+                    failed = Some((index, format!("{error:#}")));
+                    break;
+                }
             }
+        }
+        if let Some((index, error)) = failed {
+            self.stop_auxiliary(index, &error);
         }
         Ok(())
     }
 
+    fn schedule_inputs(&self) -> (Vec<f64>, Vec<u64>) {
+        let live_rates = self
+            .prepared
+            .workers
+            .iter()
+            .map(|worker| worker.as_ref().map_or(0.0, |worker| worker.fps))
+            .collect();
+        let active_remaining = self
+            .prepared
+            .workers
+            .iter()
+            .map(|worker| {
+                worker
+                    .as_ref()
+                    .and_then(|worker| worker.active.as_ref())
+                    .map_or(0, |active| active.job.len().saturating_sub(active.frames))
+            })
+            .collect();
+        (live_rates, active_remaining)
+    }
+
     fn assign_idle(&mut self) -> Result<()> {
-        let primary_fps = self.prepared.workers[PRIMARY]
-            .as_ref()
-            .map_or(0.0, |w| w.fps);
-        let helper_fps = self.prepared.workers[HELPER]
-            .as_ref()
-            .map_or(0.0, |w| w.fps);
-        let helper_remaining = self.prepared.workers[HELPER]
-            .as_ref()
-            .and_then(|w| w.active.as_ref())
-            .map_or(0, |a| a.job.len().saturating_sub(a.frames));
-        if self.ready[PRIMARY]
-            && self.prepared.workers[PRIMARY]
-                .as_ref()
-                .is_some_and(|w| w.active.is_none())
-        {
-            if let Some(job) =
-                self.schedule
-                    .next_primary(primary_fps, helper_fps, helper_remaining)
-            {
-                self.assign(PRIMARY, job.into())?;
+        for index in 0..self.prepared.workers.len() {
+            if !self.ready[index] {
+                continue;
             }
-        }
-        if self.ready[HELPER] {
-            let primary_remaining = self.prepared.workers[PRIMARY]
+            let idle = self.prepared.workers[index]
                 .as_ref()
-                .and_then(|w| w.active.as_ref())
-                .map_or(0, |a| a.job.len().saturating_sub(a.frames));
-            if let Some(helper) = self.prepared.workers[HELPER]
-                .as_ref()
-                .filter(|w| w.active.is_none())
-            {
-                if let Some(job) =
-                    self.schedule
-                        .next_helper(helper.fps, primary_fps, primary_remaining)
-                {
-                    if let Err(error) = self.assign(HELPER, job.into()) {
-                        self.stop_helper(&format!("{error:#}"));
-                    }
+                .is_some_and(|worker| worker.active.is_none());
+            if !idle {
+                continue;
+            }
+            let (live_rates, active_remaining) = self.schedule_inputs();
+            let Some(job) = self
+                .schedule
+                .next_job(index, &live_rates, &active_remaining)
+            else {
+                continue;
+            };
+            if let Err(error) = self.assign(index, job.into()) {
+                if index == PRIMARY {
+                    return Err(error);
                 }
+                self.stop_auxiliary(index, &format!("{error:#}"));
             }
         }
         Ok(())
@@ -292,37 +306,46 @@ impl Coordinator {
         Ok(())
     }
 
-    /// Drop the helper process once the scheduler has no more work for it.
-    /// A running helper block is always allowed to finish on the helper: the
+    /// Drop auxiliary workers once the scheduler has no more work for them.
+    /// A running block is always allowed to finish on its device: the
     /// scheduler sizes blocks to a couple of seconds, so cancelling one to
-    /// re-render it on the primary would cost more in a scene pre-roll than
-    /// the wait it saves.
-    fn settle_helper(&mut self) {
-        if self.schedule.helper_running() {
-            return;
-        }
-        if let Some(helper) = self.prepared.workers[HELPER].take() {
-            debug_assert!(helper.active.is_none());
-            drop(helper);
-            self.progress.changed();
+    /// re-render it elsewhere would cost more in a scene pre-roll than the
+    /// wait it saves.
+    fn settle_auxiliaries(&mut self) {
+        for index in 1..self.prepared.workers.len() {
+            if self.schedule.device_running(index) {
+                continue;
+            }
+            if let Some(worker) = self.prepared.workers[index].take() {
+                debug_assert!(worker.active.is_none());
+                drop(worker);
+                self.progress.changed();
+            }
         }
     }
 
-    fn stop_helper(&mut self, reason: &str) {
-        let Some(mut worker) = self.prepared.workers[HELPER].take() else {
+    fn stop_auxiliary(&mut self, index: usize, reason: &str) {
+        if index == PRIMARY || index >= self.prepared.workers.len() {
+            return;
+        }
+        let Some(mut worker) = self.prepared.workers[index].take() else {
             return;
         };
         let active = worker.active.take();
-        self.schedule
-            .stop_helper(active.as_ref().map(|a| a.job.start));
+        self.schedule.stop_device(index);
         if let Some(active) = &active {
-            self.progress.add_busy(HELPER, active.started.elapsed());
+            self.progress.add_busy(index, active.started.elapsed());
         }
         drop(worker);
-        self.ready[HELPER] = true; // a failed helper no longer participates in preflight
+        self.ready[index] = true; // a failed device no longer participates in preflight
         self.progress.changed();
-        info!("Multi-GPU: helper stopped: {}; returning {} frames from the uncommitted block to NVIDIA",
-            reason, active.map_or(0, |a| a.job.len()));
+        info!(
+            "Multi-GPU: GPU {} stopped: {}; returning {} frames from the uncommitted block to {}",
+            index,
+            reason,
+            active.map_or(0, |active| active.job.len()),
+            self.prepared.device_names[PRIMARY]
+        );
     }
 
     fn stop_workers(&mut self) {
@@ -333,7 +356,7 @@ impl Coordinator {
 
     fn log_worker_errors(&mut self) {
         self.stop_workers();
-        for index in 0..2 {
+        for index in 0..self.prepared.workers.len() {
             if let Ok(log) = std::fs::read_to_string(
                 self.prepared
                     .directory

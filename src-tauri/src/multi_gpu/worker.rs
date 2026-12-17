@@ -85,9 +85,13 @@ impl RenderWorker {
             .find(|device| device.selected)
             .context("no selected Vulkan renderer device")?;
         ensure!(
-            actual.vendor_id == init.device.vendor_id && actual.device_id == init.device.device_id,
-            "worker requested {}, but Vulkan selected {}",
+            actual.index == init.device.index
+                && actual.vendor_id == init.device.vendor_id
+                && actual.device_id == init.device.device_id,
+            "worker requested #{} {}, but Vulkan selected #{} {}",
+            init.device.index,
             init.device.name,
+            actual.index,
             actual.name
         );
         let (w, h) = init.dimensions;
@@ -323,7 +327,7 @@ fn probe_encoder(
 ) -> Result<()> {
     let probe = init
         .directory
-        .join(format!("probe-{}.h264", init.device.vendor_id));
+        .join(format!("probe-{}.h264", std::process::id()));
     let (width, height) = init.dimensions;
     let mut output = File::create(&probe)?;
     let mut free = vec![0usize, 1, 2];

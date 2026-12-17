@@ -31,14 +31,15 @@ pub(super) struct WorkerInit {
     pub(super) device: RenderDevice,
     pub(super) directory: PathBuf,
     pub(super) ffmpeg: String,
-    /// The primary needs its scene before reporting Ready. The helper reports
-    /// Ready after its encoder probe and then loads the scene while the parent
-    /// waits for the primary and begins rendering, so it is prepared before its
-    /// first Render request is handled.
+    /// The primary needs its scene before reporting Ready. Auxiliary workers
+    /// report Ready after their encoder probe and then load the scene while
+    /// the parent waits for the primary and begins rendering, so each is
+    /// prepared before its first Render request is handled.
     pub(super) preload_scene: bool,
-    /// Run the coloured encode/decode probe. Kept for the helper (the iGPU is
-    /// where DPB/image-corruption bugs have shown up); the primary NVIDIA path
-    /// shares the already-validated single-GPU encoder and only pays probing cost.
+    /// Run the coloured encode/decode probe on every auxiliary device (the
+    /// extra adapters are where DPB/image-corruption bugs have shown up); the
+    /// primary shares the already-validated single-GPU encoder path and only
+    /// pays the preload cost.
     pub(super) run_probe: bool,
 }
 #[derive(Serialize, Deserialize)]

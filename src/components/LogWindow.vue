@@ -513,9 +513,9 @@ function buildInsights(lines: LogLine[]): LogInsights {
     previousFrames = frames;
   }
 
-  // Multi-GPU commits whole segments from two devices; the coordinator emits
-  // the same `Rendering:` progress lines as the single-GPU loop, so the loop
-  // above already captured them.
+  // Multi-GPU commits whole segments from any number of devices; the
+  // coordinator emits the same `Rendering:` progress lines as the single-GPU
+  // loop, so the loop above already captured them.
   let totalFrames = progress.length ? progress[progress.length - 1].total : null;
   if (totalFrames == null) {
     const framesMatch =
@@ -565,7 +565,7 @@ function buildInsights(lines: LogLine[]): LogInsights {
   // final report (the parent log carries no per-stage worker profile).
   for (const line of lines) {
     if (!/^Multi-GPU: segment rendering finished/.test(line.text)) continue;
-    for (const part of line.text.matchAll(/GPU (\d) \d+ frames, busy ([\d.]+)s/g)) {
+    for (const part of line.text.matchAll(/GPU (\d+) \d+ frames, busy ([\d.]+)s/g)) {
       stages.push({
         key: `gpu${part[1]}`,
         label: `GPU ${part[1]} busy`,

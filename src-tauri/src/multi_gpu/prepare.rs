@@ -12,17 +12,18 @@ pub(crate) struct PreparedRender {
     pub(super) ffmpeg: String,
     pub(super) directory: tempfile::TempDir,
     pub(super) rx: mpsc::Receiver<(usize, Event)>,
-    pub(super) workers: [Option<Worker>; 2],
-    /// Adapter names for the primary and helper, kept for the whole run so
-    /// progress can keep showing both devices after the helper is stopped.
-    pub(super) device_names: [String; 2],
+    pub(super) workers: Vec<Option<Worker>>,
+    /// Adapter names per worker index, kept for the whole run so progress can
+    /// keep showing every device even after auxiliary workers are stopped.
+    pub(super) device_names: Vec<String>,
     pub(super) total: u64,
 }
 
-/// Spawn and preflight both GPU workers. Called before audio mixing so their
-/// encode/decode tests overlap the long CPU-side audio encode instead of
-/// becoming pure startup latency. Returns `None` when the configuration or
-/// hardware does not support an NVIDIA + AMD iGPU H.264 pair.
+/// Spawn and preflight one worker per capable adapter. Called before audio
+/// mixing so their encode/decode tests overlap the long CPU-side audio encode
+/// instead of becoming pure startup latency. Returns `None` when the
+/// configuration or hardware does not expose at least two Vulkan
+/// H.264-encoding adapters.
 pub(crate) fn prepare(
     params: &RenderParams,
     dimensions: (u32, u32),
@@ -51,22 +52,29 @@ pub(crate) fn prepare(
         devices.len(),
         devices
     );
-    let primary = devices
-        .iter()
-        .find(|d| d.vendor_id == 0x10de && d.h264_encode);
-    let helper = devices
-        .iter()
-        .find(|d| d.vendor_id == 0x1002 && d.integrated && d.h264_encode);
-    let (Some(primary), Some(helper)) = (primary, helper) else {
-        info!("Multi-GPU: no NVIDIA + AMD iGPU pair advertising H.264 encode; using single GPU");
+    let mut encoders: Vec<_> = devices.iter().filter(|d| d.h264_encode).cloned().collect();
+    if encoders.len() < 2 {
+        info!(
+            "Multi-GPU: need at least two Vulkan adapters advertising H.264 encode, found {}; using single GPU",
+            encoders.len()
+        );
         return Ok(None);
-    };
-    let device_names = [primary.name.clone(), helper.name.clone()];
+    }
+    // Primary prefers a discrete adapter; every other capable adapter joins
+    // as an auxiliary worker (discrete ones first, stable within each kind).
+    let primary_at = encoders
+        .iter()
+        .position(|d| !d.integrated)
+        .unwrap_or(0);
+    let primary = encoders.remove(primary_at);
+    encoders.sort_by_key(|d| d.integrated);
+    let selected: Vec<_> = std::iter::once(primary).chain(encoders).collect();
+    let device_names: Vec<String> = selected.iter().map(|d| d.name.clone()).collect();
     let directory = tempfile::tempdir()?;
     let (tx, rx) = mpsc::channel();
-    let mut workers: [Option<Worker>; 2] = [None, None];
-    for (index, device) in [primary, helper].into_iter().enumerate() {
-        workers[index] = Some(Worker::spawn(
+    let mut workers = Vec::with_capacity(selected.len());
+    for (index, device) in selected.into_iter().enumerate() {
+        workers.push(Some(Worker::spawn(
             &WorkerInit {
                 params: params.clone(),
                 dimensions,
@@ -74,15 +82,15 @@ pub(crate) fn prepare(
                 // The real total is set before the first Render request. The
                 // worker only uses this field to bound its internal job check.
                 frames: u64::MAX,
-                device: device.clone(),
+                device,
                 directory: directory.path().to_owned(),
                 ffmpeg: ffmpeg.to_owned(),
                 preload_scene: index == 0,
-                run_probe: index == 1,
+                run_probe: index != 0,
             },
             index,
             tx.clone(),
-        )?);
+        )?));
     }
     // Surface the same encoder facts the single-GPU setup logs, so the log
     // dashboard can describe a multi-GPU run without probing worker logs.

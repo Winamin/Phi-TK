@@ -81,13 +81,8 @@ impl Worker {
         index: usize,
         events: mpsc::Sender<(usize, Event)>,
     ) -> Result<Self> {
-        // The loader filters ICD manifests before miniquad chooses its first
-        // adapter. The child verifies the actual vendor AND device ID.
-        let driver = match init.device.vendor_id {
-            0x10de => "*nv*",
-            0x1002 => "*amd*,*radeon*",
-            _ => bail!("no isolated Vulkan driver selector for this vendor"),
-        };
+        // Each worker opens the adapter by enumeration index, so two cards
+        // sharing one vendor/driver (e.g. two NVIDIA GPUs) stay isolated.
         let log = File::create(init.directory.join(format!("worker-{index}.log")))?;
         let mut child = cmd_hidden(std::env::current_exe()?)
             .arg("render-worker")
@@ -96,7 +91,7 @@ impl Worker {
                     .nth(2)
                     .context("missing assets directory")?,
             )
-            .env("VK_LOADER_DRIVERS_SELECT", driver)
+            .env("MINIQUAD_VULKAN_DEVICE_INDEX", init.device.index.to_string())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::from(log))
