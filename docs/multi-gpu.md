@@ -1,7 +1,7 @@
 # 多卡渲染架构设计
 
 > [!WARNING]
-> 这是一个实验性功能，在其它环境可能会导致软件崩溃与渲染过慢。支持任意 N 张支持 Vulkan Video H.264 编码的显卡并行（检测到的所有可编码适配器都会加入；已验证 Windows 下 NVIDIA 独显 + AMD 核显有明显收益）。
+> 这是一个实验性功能，在其它环境可能会导致软件崩溃与渲染过慢。支持任意 N 张支持 Vulkan Video H.264 编码的显卡并行（检测到的所有可编码适配器都会加入；已验证 Windows 下 NVIDIA 独显 + AMD 核显有明显收益）。内置 Vulkan H.264 编码上限为 4096×4096，超过该尺寸（例如 8K）时多卡不会启用，主流程会回退到单卡编码（H.264 请求会改用 HEVC/AV1）。
 
 ## 当前设计目标与不变量
 
@@ -47,7 +47,7 @@ Phi-TK.exe render (父进程)
 | `multi_gpu/progress.rs` | 进度账本：已提交分段的覆盖校验、设备忙碌时间统计、`MultiProgress` 事件生成 |
 | `multi_gpu/protocol.rs` | 父子进程消息定义（`WorkerInit` / `Request` / `Event`）与分段路径规则 |
 | `multi_gpu/coordinator.rs` | 协调器事件循环：收事件、检查存活、结算辅助 worker、分配任务、发布进度、驱动 mux |
-| `multi_gpu/mux.rs` | `OutputMux`：按连续帧序把完成分段流式送入 ffmpeg 封装 |
+| `multi_gpu/mux.rs` | `OutputMux`：按连续帧序把完成分段流式送入 ffmpeg 封装（视频与已编码音频均流拷贝） |
 | `multi_gpu/worker.rs` | worker 主流程：初始化编码器、场景预热、逐帧离屏渲染与编码提交、探针 |
 | `multi_gpu/worker/encoder.rs` | 编码线程封装：命令/结果通道、源图像槽回收、段文件有序写入与刷盘 |
 | `multi_gpu_schedule.rs` | 纯逻辑调度器 `RenderSchedule`：N 设备时间线切分、动态再平衡、回收区间与覆盖不变量 |
@@ -163,11 +163,12 @@ mux.finish()
 - 离屏帧内的纹理局部更新（文字图集等）不再走“单独提交 + `queue_wait_idle`”的同步路径：`upload_texture` 把数据追加到当前帧的 stream arena，在当前命令缓冲中记录 `barrier → cmd_copy_buffer_to_image → barrier`；arena 随帧 fence 回收。非离屏路径保留原有 staging 缓冲一次性提交。
 - YUV/NV12 拷贝与纹理上传共用一组内部辅助函数（`offscreen_transfer_buffer`、`record_yuv_to_nv12`、`color_image_barrier`、`plane_image_copy`、`buffer_image_copy` 等），集中维护图像布局转换与屏障参数。
 - 帧缓冲状态（`pending`、pipeline/索引/顶点绑定、`offscreen_copy_signal`）在两个离屏入口显式复位，避免上一帧或场景重载前的状态残留。
+- 删除纹理时会同步从 `pending.sampled` 移除对应索引，`transition_pass_texture` 遇到已释放（`image` 为空）的纹理直接跳过；避免字库图集扩容等运行期重建纹理后，旧索引仍触发对空图像的布局屏障。
 
 ## 9. 输出封装（`OutputMux`）
 
 - 每个分段完成后先校验存在且非空，再进入 `Progress.jobs`；`OutputMux::pump` 只在 `schedule.mux_ready` 为真且下一个连续分段（键等于 `next`）已提交时启动流式封装。
-- 启动封装前调用 `finish_audio` 汇合后台音频编码线程；随后拉起 `ffmpeg`，视频以 `-f h264 -r <fps> -i pipe:0` 原始码流输入，音频作为第二输入，视频使用 `-c:v copy -tag:v avc3` 直接拷贝并封装（`avc3` 允许各分段携带自己的 SPS/PPS）。
+- 启动封装前调用 `finish_audio` 汇合后台音频编码线程；随后拉起 `ffmpeg`，视频以 `-f h264 -r <fps> -i pipe:0` 原始码流输入，音频作为第二输入；视频 `-c:v copy -tag:v avc3`（`avc3` 允许各分段携带自己的 SPS/PPS）、音频 `-c:a copy`，两者都直接流拷贝封装，不再二次重编码。
 - 分段数据由独立 `gpu-mux-writer` 线程读取文件并写入 ffmpeg stdin，协调器只做非阻塞入队，避免管道背压阻塞控制循环。
 - `finish` 校验 `next == total` 后关闭输入并等待封装进程退出。
 
@@ -183,6 +184,7 @@ mux.finish()
 ## 11. 故障处理与回退
 
 - **入口回退**：`prepare` 在可编码设备不足 2 张、编码器配置不支持、帧数不足或准备失败时返回 `None`，由主流程走单卡路径；`set_total` 在 `total < fps × 4` 时拒绝启用多卡。
+- **分辨率上限**：多卡依赖内置 Vulkan H.264，编码上限为 4096×4096；`prepare` 在任一维度超过该值时静默返回 `None`，由单卡路径处理。单卡路径对超过 4096 的硬件 H.264 请求会改用 HEVC（NVENC 与 Vulkan H.264 均限 4096×4096，8K 需要 HEVC/AV1）。
 - **辅助卡失败**：worker 进程退出、心跳超时 30s、预检超时 60s、探针失败或派发写入失败，都会触发 `stop_auxiliary(index, reason)`：该卡的活动区间与未派发区间进入 `recovery` 队列交给任意健康设备补做；UI 仍保留全部设备名称。
 - **主卡失败**：协调器返回错误并终止任务，同时输出各 worker stderr 日志尾用于诊断。
 - **重做边界**：辅助卡已提交完成的块永远保留；失败时只重做未提交的活动块与未派发区间。切块时块长限制在约 2 秒工作量，使重做代价可控。
