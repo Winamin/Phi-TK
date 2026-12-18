@@ -2,7 +2,7 @@ use super::{
     process::Worker,
     protocol::{Event, WorkerInit},
 };
-use crate::render::RenderParams;
+use crate::render::{RenderParams, H264_MAX_EXTENT};
 use anyhow::{ensure, Result};
 use macroquad::prelude::info;
 use prpr::core::render_devices;
@@ -36,6 +36,9 @@ pub(crate) fn prepare(
         || std::env::var_os("PHITK_NULL_SINK").is_some()
     {
         info!("Multi-GPU: requires built-in Vulkan H.264; using the configured single-GPU encoder");
+        return Ok(None);
+    }
+    if dimensions.0 > H264_MAX_EXTENT || dimensions.1 > H264_MAX_EXTENT {
         return Ok(None);
     }
     ensure!(

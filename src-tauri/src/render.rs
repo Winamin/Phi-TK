@@ -1086,6 +1086,9 @@ pub(crate) fn encoder_qp(config: &RenderConfig, width: u32, height: u32) -> u8 {
 }
 
 const KEYFRAME_INTERVAL_SECS: u32 = 2;
+/// Hardware H.264 encoders (NVENC, Vulkan Video, QSV/AMF/DX12) are capped at
+/// 4096x4096.  Larger output needs HEVC or AV1.
+pub(crate) const H264_MAX_EXTENT: u32 = 4096;
 
 fn av1_ivf_header(width: u32, height: u32, fps: u32, frames: u64) -> [u8; 32] {
     let mut header = [0; 32];
@@ -1111,7 +1114,7 @@ pub async fn main() -> Result<()> {
 
     let mut line = String::new();
     stdin.read_line(&mut line)?;
-    let params: RenderParams = serde_json::from_str(line.trim())?;
+    let mut params: RenderParams = serde_json::from_str(line.trim())?;
 
     line.clear();
     stdin.read_line(&mut line)?;
@@ -1147,6 +1150,17 @@ pub async fn main() -> Result<()> {
         );
     }
 
+    // H.264 hardware encoders reject anything above 4096x4096 (NVENC reports
+    // "No capable devices found", Vulkan H.264 caps maxCodedExtent at
+    // 4096x4096), so an 8K H.264 request can never start encoding.  Switch to
+    // HEVC up front instead of letting the encoder fail after spawning.
+    if params.config.hardware_accel
+        && params.config.encoder != "cpu"
+        && params.config.video_codec == "h264"
+        && (vw > H264_MAX_EXTENT || vh > H264_MAX_EXTENT)
+    {
+        params.config.video_codec = "hevc".to_owned();
+    }
     let is_crf = params.config.bitrate_control == "CRF";
     let is_cbr = params.config.bitrate_control.eq_ignore_ascii_case("CBR");
 
