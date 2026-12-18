@@ -837,6 +837,68 @@ const bitrateLabel = computed(() => (bitrateControl.value === 'CBR' ? t('bitrate
 const qualityMin = computed(() => (vulkanControls.value ? 1 : 0));
 const qualityMax = computed(() => (!vulkanControls.value && videoCodec.value === 'av1' ? 63 : 51));
 
+/* Cross-codec CRF equivalence anchors at comparable perceived quality, from
+ * published x264 / x265 / SVT-AV1 comparison tables:
+ *   x264 18 ≈ x265 22 ≈ SVT-AV1 28
+ *   x264 23 ≈ x265 28 ≈ SVT-AV1 35
+ *   x264 28 ≈ x265 32 ≈ SVT-AV1 45
+ * Interpolate between anchors and extrapolate with the nearest segment.
+ * These are starting points; actual rates vary with content and preset. */
+type CrfAnchor = readonly [number, number];
+const H264_TO_HEVC_CRF: readonly CrfAnchor[] = [
+  [18, 22],
+  [23, 28],
+  [28, 32],
+];
+const H264_TO_AV1_CRF: readonly CrfAnchor[] = [
+  [18, 28],
+  [23, 35],
+  [28, 45],
+];
+const HEVC_TO_H264_CRF: readonly CrfAnchor[] = H264_TO_HEVC_CRF.map(([a, b]) => [b, a]);
+const AV1_TO_H264_CRF: readonly CrfAnchor[] = H264_TO_AV1_CRF.map(([a, b]) => [b, a]);
+// Approximate bitrate ratio versus H.264 at equal quality (HEVC ~0.8, AV1 ~0.58).
+const CODEC_BITRATE_RATIO: Record<string, number> = { h264: 1, hevc: 0.8, av1: 0.58 };
+
+function piecewiseLinear(points: readonly CrfAnchor[], x: number): number {
+  if (points.length === 0) return x;
+  if (points.length === 1) return points[0][1];
+  let i = 0;
+  while (i < points.length - 2 && x > points[i + 1][0]) i++;
+  const [x0, y0] = points[i];
+  const [x1, y1] = points[i + 1];
+  return x1 === x0 ? y0 : y0 + ((x - x0) * (y1 - y0)) / (x1 - x0);
+}
+
+function codecToH264Crf(codec: string, value: number): number {
+  if (codec === 'hevc') return piecewiseLinear(HEVC_TO_H264_CRF, value);
+  if (codec === 'av1') return piecewiseLinear(AV1_TO_H264_CRF, value);
+  return value;
+}
+
+function h264CrfToCodec(codec: string, value: number): number {
+  if (codec === 'hevc') return piecewiseLinear(H264_TO_HEVC_CRF, value);
+  if (codec === 'av1') return piecewiseLinear(H264_TO_AV1_CRF, value);
+  return value;
+}
+
+function codecBitrateRatio(codec: string): number {
+  return CODEC_BITRATE_RATIO[codec] ?? 1;
+}
+
+/** CRF in `codec`'s scale -> approximate equivalent video bitrate in kbps. */
+function qualityToBitrate(codec: string, quality: number, pixels: number): number {
+  const h264 = codecToH264Crf(codec, quality);
+  return (pixels * 0.04 * codecBitrateRatio(codec) * 2 ** ((28 - h264) / 6)) / 1000;
+}
+
+/** Bitrate estimate in kbps -> CRF in `codec`'s scale. */
+function bitrateToQuality(codec: string, kbps: number, pixels: number): number {
+  const bpp = (kbps * 1000) / Math.max(pixels, 1) / (0.04 * codecBitrateRatio(codec));
+  const h264 = 28 - 6 * Math.log2(Math.max(bpp, 1e-9));
+  return h264CrfToCodec(codec, h264);
+}
+
 // Display CBR in kbps, while keeping the ffmpeg-compatible value in RenderConfig.
 const bitrateInput = computed({
   get: () => {
@@ -855,20 +917,43 @@ function setBitrateControl(value: unknown) {
   if (next === bitrateControl.value) return;
   const [width, height] = resolutionDimensions.value ?? [1920, 1080];
   const pixels = Math.max(width * height * Math.max(Number(fps.value) || 60, 1), 1);
+  // Built-in Vulkan paths use a QP field rather than codec CRF scales, so keep
+  // the plain H.264-style bpp estimate for them.
+  const codec = vulkanControls.value ? 'h264' : videoCodec.value;
   if (next === 'CBR') {
     const raw = bitrate.value.trim();
     const quality = raw && Number.isFinite(Number(raw)) ? Number(raw) : 28;
-    // Inverse of the backend's bitrate-to-QP estimate; this is an initial bitrate,
-    // not a guarantee that different encoders will produce equivalent quality.
-    const kbps = (pixels * 0.04 * 2 ** ((28 - quality) / 6)) / 1000;
+    const kbps = qualityToBitrate(codec, quality, pixels);
     bitrate.value = `${Math.max(1, Math.round(kbps))}k`;
   } else {
     const bps = parseBitrateBps(bitrate.value);
-    const quality = bps === null ? 28 : Math.round(28 - 6 * Math.log2(bps / pixels / 0.04));
-    bitrate.value = String(Math.min(qualityMax.value, Math.max(qualityMin.value, quality)));
+    const quality = bps === null ? 28 : bitrateToQuality(codec, bps / 1000, pixels);
+    bitrate.value = String(Math.min(qualityMax.value, Math.max(qualityMin.value, Math.round(quality))));
   }
   bitrateControl.value = next;
 }
+
+let applyingConfig = false;
+
+/** Keep the same effective quality when switching codecs: CRF goes through
+ * the equivalence anchors above, while CBR scales the target bitrate by the
+ * codec efficiency ratio. */
+watch(videoCodec, (codec, previous) => {
+  if (applyingConfig || !previous || codec === previous) return;
+  if (vulkanControls.value) return;
+  if (bitrateControl.value === 'CBR') {
+    const bps = parseBitrateBps(bitrate.value);
+    if (bps === null) return;
+    const scaled = (bps * codecBitrateRatio(codec)) / codecBitrateRatio(previous);
+    bitrate.value = `${Math.max(1, Math.round(scaled / 1000))}k`;
+    return;
+  }
+  const raw = String(bitrate.value).trim();
+  const value = Number(raw);
+  if (!raw || !Number.isFinite(value)) return;
+  const converted = h264CrfToCodec(codec, codecToH264Crf(previous, value));
+  bitrate.value = String(Math.min(qualityMax.value, Math.max(qualityMin.value, Math.round(converted))));
+});
 
 watch(vulkanQpOnly, (qpOnly) => {
   if (qpOnly) setBitrateControl('CRF');
@@ -1085,6 +1170,9 @@ async function buildConfig(): Promise<RenderConfig | null> {
 }
 
 function applyConfig(c: RenderConfig) {
+  // Programmatic loads set videoCodec (and then bitrate) together; do not run
+  // the interactive codec-switch CRF conversion over a stored preset.
+  applyingConfig = true;
   resolution.value = c.resolution.join('x');
   customResolution.value = !RESOLUTIONS.some((item) => item.value === resolution.value);
   ffmpegPreset.value = c.ffmpegPreset || 'medium';
@@ -1141,6 +1229,9 @@ function applyConfig(c: RenderConfig) {
   if ((c.showProgressText ?? false) && list[6]) render.value.push(list[6]);
   if ((c.showTimeText ?? false) && list[7]) render.value.push(list[7]);
   if ((c.uiPause ?? true) && list[8]) render.value.push(list[8]);
+  void nextTick(() => {
+    applyingConfig = false;
+  });
 }
 defineExpose({ buildConfig, applyConfig });
 
