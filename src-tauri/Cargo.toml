@@ -27,11 +27,11 @@ tauri = { version = "2", features = [ "protocol-asset", "tray-icon"] }
 
 anyhow = { version = "1.0.70", features = ["backtrace"] }
 
-#prpr = { path = "D:/Github/Phi-TK-render-lib/prpr" }
+prpr = { git = "https://github.com/Winamin/Phi-TK-render-lib", package = "prpr", branch = "vulkan" }
 #macroquad = { path = "D:/Github/prpr-macroquad", default-features = false}
 macroquad = { git = "https://github.com/Winamin/prpr-macroquad", default-features = false }
 # The sibling render library supplies Vulkan device discovery.
-prpr = { path = "../../Phi-TK-render-lib/prpr" }
+#prpr = { path = "../../Phi-TK-render-lib/prpr" }
 
 # prpr = { path = "../../phira/prpr" }
 
