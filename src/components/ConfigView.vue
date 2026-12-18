@@ -320,7 +320,7 @@ const VIDEO_FORMAT = [
 const VIDEO_CODECS = [
   { value: 'h264', title: 'H.264' },
   { value: 'hevc', title: 'HEVC' },
-  { value: 'av1', title: 'AV1' },
+  { value: 'av1', title: 'AV1-Experimental' },
 ];
 const ENCODERS = computed(() => [
   { value: 'auto', title: t('encoder-auto') },
