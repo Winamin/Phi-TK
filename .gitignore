@@ -36,3 +36,5 @@ target/
 /.phitk-test
 /src-tauri/runtime-dlls/*.dll
 /target-release-test
+/src-tauri/gen
+/.workbuddy
