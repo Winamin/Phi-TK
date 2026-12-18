@@ -7,7 +7,7 @@ license = ""
 repository = ""
 default-run = "Phi-TK"
 edition = "2021"
-rust-version = "1.60"
+rust-version = "1.80"
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
@@ -28,7 +28,7 @@ tauri = { version = "2", features = [ "protocol-asset", "tray-icon"] }
 anyhow = { version = "1.0.70", features = ["backtrace"] }
 
 prpr = { git = "https://github.com/Winamin/Phi-TK-render-lib", package = "prpr", branch = "vulkan" }
-#macroquad = { path = "D:/Github/prpr-macroquad", default-features = false}
+#macroquad = { path = "../../prpr-macroquad", default-features = false}
 macroquad = { git = "https://github.com/Winamin/prpr-macroquad", default-features = false }
 # The sibling render library supplies Vulkan device discovery.
 #prpr = { path = "../../Phi-TK-render-lib/prpr" }
@@ -36,17 +36,16 @@ macroquad = { git = "https://github.com/Winamin/prpr-macroquad", default-feature
 # prpr = { path = "../../phira/prpr" }
 
 sasa = { git = "https://github.com/Winamin/sasa" }
-#sasa = {path = "/home/link/sasa"}
 serde_yaml = "0.9"
 tokio = { version = "1.36.0", features = ["process", "rt-multi-thread", "fs", "full"] }
 tracing = "0.1.37"
 tracy-client = { version = "0.19.0", optional = true, default-features = false, features = ["enable", "ondemand", "only-localhost"] }
 tempfile = "3.8.0"
-crossbeam-deque = "0.8.6"
+#crossbeam-deque = "0.8.6"
 chrono = "0.4.28"
 open = "5.0.0"
 fs4 = { version = "0.6.6", features = ["tokio-async"] }
-smallvec = "1.11.2"
+#smallvec = "1.11.2"
 regex = "1.10.0"
 tauri-plugin-fs = "2"
 tauri-plugin-os = "2"
@@ -72,14 +71,3 @@ opt-level = 0
 
 [target.'cfg(windows)'.dependencies]
 winreg = "0.55.0"
-windows = { version = "0.61", features = [
-    "Win32_Foundation",
-    "Win32_Graphics_Direct3D",
-    "Win32_Graphics_Direct3D10",
-    "Win32_Graphics_Direct3D11",
-    "Win32_Graphics_Direct3D_Fxc",
-    "Win32_Graphics_Dxgi",
-    "Win32_Graphics_Dxgi_Common",
-    "Win32_Graphics_OpenGL",
-    "Win32_System_Threading",
-] }
