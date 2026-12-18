@@ -34,14 +34,12 @@ impl PreparedRender {
         self,
         output: &Path,
         audio: &Path,
-        audio_args: &str,
         finish_audio: &mut dyn FnMut() -> Result<()>,
     ) -> Result<()> {
         let mux = OutputMux::new(MuxConfig {
             ffmpeg: self.ffmpeg.clone(),
             output: output.to_owned(),
             audio: audio.to_owned(),
-            audio_args: audio_args.to_owned(),
             params: self.params.clone(),
             total: self.total,
             directory: self.directory.path().to_owned(),

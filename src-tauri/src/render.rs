@@ -2,10 +2,17 @@ prpr::tl_file!("render");
 
 use crate::Path;
 use anyhow::{bail, Context, Result};
-use macroquad::{miniquad::{MipmapFilter, RenderPass as MQRenderPass, Texture, TextureFormat, TextureParams, TextureWrap}, prelude::*, window::miniquad_context};
+use macroquad::{
+    miniquad::{
+        MipmapFilter, RenderPass as MQRenderPass, Texture, TextureFormat, TextureParams,
+        TextureWrap,
+    },
+    prelude::*,
+    window::miniquad_context,
+};
 use prpr::{
     config::{ChallengeModeColor, Config, Mods},
-    core::{MSRenderTarget},
+    core::MSRenderTarget,
     ext::SafeTexture,
     fs,
     info::ChartInfo,
@@ -17,9 +24,9 @@ use prpr::{
 use sasa::AudioClip;
 use serde::{Deserialize, Serialize};
 use std::{
-    cell::{Cell, RefCell},
+    cell::Cell,
     collections::VecDeque,
-    io::{BufRead, BufWriter, Write},
+    io::{BufRead, Write},
     ops::DerefMut,
     path::PathBuf,
     process::{Command, Stdio},
@@ -97,8 +104,6 @@ pub struct RenderConfig {
     pub ui_pause: bool,
 
     pub ffmpeg_thread: bool,
-
-    pub gpu_yuv: bool,
 }
 
 impl Default for RenderConfig {
@@ -159,8 +164,6 @@ impl Default for RenderConfig {
             score_aim: false,
 
             ffmpeg_thread: false,
-
-            gpu_yuv: true,
         }
     }
 }
@@ -192,7 +195,7 @@ impl RenderConfig {
             show_time_text: self.show_time_text,
             autoplay: self.autoplay,
             watermark: self.watermark.clone(),
-            background: self.background.clone(),
+            background: self.background,
             disable_loading: self.disable_loading,
             hand_split: self.hand_split,
             note_speed_factor: self.note_speed_factor,
@@ -258,17 +261,14 @@ struct FramePipeline {
     /// Deepest writer backlog ever observed, in frames.
     queue_max: AtomicUsize,
     /// Time spent inside `write_all` (i.e. blocked on the ffmpeg pipe).
-    write_ns: AtomicU64,
-    write_count: AtomicU64,
-    write_max_ns: AtomicU64,
+    write: WriteStats,
 }
 
 const V_NV: [&str; 3] = ["h264_nvenc", "hevc_nvenc", "av1_nvenc"];
 const V_QSV: [&str; 3] = ["h264_qsv", "hevc_qsv", "av1_qsv"];
 const V_AMF: [&str; 3] = ["h264_amf", "hevc_amf", "av1_amf"];
 const V_VK: [&str; 3] = ["h264_vulkan", "hevc_vulkan", "av1_vulkan"];
-const V_CUVID: [&str; 3] = ["h264_cuvid", "hevc_cuvid", "av1_cuvid"];
-const ENCODER_NAMES: [&str; 16] = [
+const ENCODER_NAMES: [&str; 13] = [
     "h264_nvenc",
     "hevc_nvenc",
     "av1_nvenc",
@@ -281,9 +281,6 @@ const ENCODER_NAMES: [&str; 16] = [
     "h264_vulkan",
     "hevc_vulkan",
     "av1_vulkan",
-    "h264_cuvid",
-    "hevc_cuvid",
-    "av1_cuvid",
     "libsvtav1",
 ];
 
@@ -297,7 +294,7 @@ impl EncoderAvailability {
         ENCODER_NAMES
             .iter()
             .position(|&n| n == name)
-            .map_or(false, |i| self.avail[i])
+            .is_some_and(|i| self.avail[i])
     }
 
     fn set(&mut self, name: &str, ok: bool) {
@@ -322,7 +319,7 @@ mod hw_detect {
             key.open_subkey(name)
                 .ok()
                 .and_then(|k| k.get_value::<String, _>("ProviderName").ok())
-                .map_or(false, |p| p.to_lowercase().contains(needle))
+                .is_some_and(|p| p.to_lowercase().contains(needle))
         })
     }
 
@@ -359,7 +356,8 @@ mod hw_detect {
     }
 
     pub fn detect_nvidia() -> bool {
-        Path::new("/dev/nvidia0").exists() || std::process::Command::new("nvidia-smi").status().is_ok()
+        Path::new("/dev/nvidia0").exists()
+            || std::process::Command::new("nvidia-smi").status().is_ok()
     }
 
     pub fn detect_intel_qsv() -> bool {
@@ -412,16 +410,12 @@ mod hw_detect {
 pub async fn build_player(config: &RenderConfig) -> Result<BasicPlayer> {
     Ok(BasicPlayer {
         avatar: if let Some(path) = &config.player_avatar {
-            Some(
-                SafeTexture::from(
-                    Texture2D::from_file_with_format(
-                        &tokio::fs::read(path)
-                            .await
-                            .with_context(|| tl!("load-avatar-failed"))?,
-                        None,
-                    )
-                ),
-            )
+            Some(SafeTexture::from(Texture2D::from_file_with_format(
+                &tokio::fs::read(path)
+                    .await
+                    .with_context(|| tl!("load-avatar-failed"))?,
+                None,
+            )))
         } else {
             None
         },
@@ -445,6 +439,209 @@ pub(crate) fn cmd_hidden(program: impl AsRef<OsStr>) -> Command {
     cmd
 }
 
+#[derive(Clone, Copy)]
+struct DxEncoder {
+    name: &'static str,
+    hw: &'static str,
+    pix: &'static str,
+}
+
+/// Serializes ffmpeg's Vulkan-device probes; concurrent `-init_hw_device
+/// vulkan` probe processes race on the same device instance.
+static VULKAN_PROBE_BUSY: AtomicBool = AtomicBool::new(false);
+
+struct VulkanProbeGuard;
+
+impl VulkanProbeGuard {
+    fn acquire() -> Self {
+        while VULKAN_PROBE_BUSY
+            .compare_exchange_weak(false, true, Ordering::Acquire, Ordering::Relaxed)
+            .is_err()
+        {
+            std::thread::yield_now();
+        }
+        Self
+    }
+}
+
+impl Drop for VulkanProbeGuard {
+    fn drop(&mut self) {
+        VULKAN_PROBE_BUSY.store(false, Ordering::Release);
+    }
+}
+
+/// One ffmpeg probe command covers vendor/NVENC/QSV/AMF, Vulkan and DX12
+/// upload encoders.  `dx` selects the DX12 device-init variant.
+fn probe_encoder(ffmpeg: &Path, encoder: &str, dx: Option<DxEncoder>) -> Result<(bool, String)> {
+    let _vulkan_guard =
+        (dx.is_none() && encoder.ends_with("_vulkan")).then(VulkanProbeGuard::acquire);
+    let mut cmd = Command::new(ffmpeg);
+    if let Some(enc) = dx {
+        let device = format!("{}={}", enc.hw, DX_DEVICE);
+        cmd.args([
+            "-init_hw_device",
+            device.as_str(),
+            "-filter_hw_device",
+            DX_DEVICE,
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=size=640x360:rate=30:duration=0.3",
+            "-vf",
+            "format=nv12,hwupload",
+            "-c:v",
+            enc.name,
+            "-pix_fmt",
+            enc.pix,
+            "-bf",
+            "0",
+            "-f",
+            "null",
+            "-",
+            "-loglevel",
+            "error",
+            "-hide_banner",
+        ]);
+    } else if encoder.ends_with("_vulkan") {
+        cmd.args([
+            "-init_hw_device",
+            "vulkan=vk",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc=duration=0.1:size=320x240:rate=30",
+            "-filter_hw_device",
+            "vk",
+            "-vf",
+            "format=nv12,hwupload",
+            "-c:v",
+            encoder,
+            "-f",
+            "null",
+            "-",
+            "-loglevel",
+            "warning",
+            "-hide_banner",
+        ]);
+    } else {
+        cmd.args([
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=size=320x240:rate=30:duration=0.3",
+            "-c:v",
+            encoder,
+            "-f",
+            "null",
+            "-",
+            "-loglevel",
+            "warning",
+            "-hide_banner",
+        ]);
+    }
+
+    let output = cmd
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .output()
+        .with_context(|| format!("Failed to start encoder test for {}", encoder))?;
+    Ok((
+        output.status.success(),
+        String::from_utf8_lossy(&output.stderr).into_owned(),
+    ))
+}
+
+fn probe_dx(ffmpeg: &Path, enc: DxEncoder) -> bool {
+    matches!(probe_encoder(ffmpeg, enc.name, Some(enc)), Ok((true, _)))
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum EncoderKind {
+    Nvenc,
+    Qsv,
+    Amf,
+    Vulkan,
+    Software,
+}
+
+impl EncoderKind {
+    fn of(name: &str) -> Self {
+        if name.ends_with("_nvenc") {
+            Self::Nvenc
+        } else if name.ends_with("_qsv") {
+            Self::Qsv
+        } else if name.ends_with("_amf") {
+            Self::Amf
+        } else if name.ends_with("_vulkan") {
+            Self::Vulkan
+        } else {
+            Self::Software
+        }
+    }
+}
+
+fn codec_index(codec: &str) -> usize {
+    match codec {
+        "hevc" => 1,
+        "av1" => 2,
+        _ => 0,
+    }
+}
+
+/// Shared writer-thread counters for both the NV12 and RGBA handoff paths.
+#[derive(Default)]
+struct WriteStats {
+    write_ns: AtomicU64,
+    write_count: AtomicU64,
+    write_max_ns: AtomicU64,
+}
+
+impl WriteStats {
+    fn record_write<W: Write + ?Sized>(
+        &self,
+        output: &mut W,
+        bytes: &[u8],
+    ) -> std::io::Result<u64> {
+        let start = Instant::now();
+        output.write_all(bytes)?;
+        let elapsed = start.elapsed().as_nanos() as u64;
+        self.write_ns.fetch_add(elapsed, Ordering::Relaxed);
+        self.write_count.fetch_add(1, Ordering::Relaxed);
+        self.write_max_ns.fetch_max(elapsed, Ordering::Relaxed);
+        Ok(elapsed)
+    }
+}
+
+struct Handoff<'a> {
+    label: &'a str,
+    slots: usize,
+    frame_bytes: usize,
+    blocked: u64,
+    wait_ns: u64,
+    wait_max_ns: u64,
+    queue_max: usize,
+    write: &'a WriteStats,
+}
+
+fn handoff_summary(h: &Handoff<'_>) -> String {
+    let writes = h.write.write_count.load(Ordering::Relaxed).max(1);
+    let write_ns = h.write.write_ns.load(Ordering::Relaxed).max(1);
+    format!(
+        "{} {} slots x {:.1} MiB, blocked {}x {:.2}s (max {:.1}ms), queue max {}, write {}x {:.2}s (max {:.1}ms, {:.0} MiB/s)",
+        h.label,
+        h.slots,
+        h.frame_bytes as f64 / (1 << 20) as f64,
+        h.blocked,
+        h.wait_ns as f64 / 1e9,
+        h.wait_max_ns as f64 / 1e6,
+        h.queue_max,
+        writes,
+        write_ns as f64 / 1e9,
+        h.write.write_max_ns.load(Ordering::Relaxed) as f64 / 1e6,
+        (writes as f64 * h.frame_bytes as f64) / (write_ns as f64 / 1e9) / (1 << 20) as f64,
+    )
+}
+
 /// Bind a loopback TCP listener for the raw video input.
 pub fn drain_stderr<R>(stderr: R) -> std::thread::JoinHandle<String>
 where
@@ -455,7 +652,7 @@ where
 
 pub fn drain_stderr_with_progress<R>(
     mut stderr: R,
-    frames_written: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    frames_written: std::sync::Arc<AtomicU64>,
 ) -> std::thread::JoinHandle<String>
 where
     R: std::io::Read + Send + 'static,
@@ -501,19 +698,23 @@ where
 }
 
 fn parse_progress(line: &[u8], key: &str) -> Option<f64> {
-    let text = std::str::from_utf8(line).ok()?;
-    let digits: String = text
+    let rest = std::str::from_utf8(line)
+        .ok()?
         .strip_prefix(key)?
-        .trim_start()
-        .chars()
-        .take_while(|c| c.is_ascii_digit() || *c == '.')
-        .collect();
-    digits.parse().ok()
+        .trim_start();
+    let end = rest
+        .find(|c: char| !(c.is_ascii_digit() || c == '.'))
+        .unwrap_or(rest.len());
+    rest[..end].parse().ok()
 }
 
 fn is_progress_line(line: &[u8]) -> bool {
-    let Ok(text) = std::str::from_utf8(line) else { return false; };
-    let Some((key, _)) = text.split_once('=') else { return false; };
+    let Ok(text) = std::str::from_utf8(line) else {
+        return false;
+    };
+    let Some((key, _)) = text.split_once('=') else {
+        return false;
+    };
     matches!(
         key,
         "frame"
@@ -530,10 +731,16 @@ fn is_progress_line(line: &[u8]) -> bool {
     ) || key.starts_with("stream_")
 }
 
-
 pub fn find_ffmpeg() -> Result<Option<String>> {
     fn test(path: impl AsRef<OsStr>) -> bool {
-        matches!(cmd_hidden(path).arg("-version").output(), Ok(_))
+        let path = Path::new(path.as_ref());
+        path.is_file()
+            && cmd_hidden(path)
+                .arg("-version")
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status()
+                .is_ok()
     }
 
     let ffmpeg_exe = if cfg!(target_os = "windows") {
@@ -563,9 +770,6 @@ pub fn find_ffmpeg() -> Result<Option<String>> {
     eprintln!("Failed to find global ffmpeg. Using bundled ffmpeg");
     Ok(None)
 }
-
-
-
 
 pub(crate) fn new_plane(w: u32, h: u32, format: TextureFormat) -> RenderTarget {
     let quad_context = miniquad_context();
@@ -617,8 +821,8 @@ impl YuvTarget {
             uv_index: uv.texture.raw_miniquad_texture_handle().gl_internal_id() as usize,
             y,
             uv,
-            y_material: yuv_material(&yuv_shader::Y)?,
-            uv_material: yuv_material(&yuv_shader::UV)?,
+            y_material: yuv_material(yuv_shader::Y)?,
+            uv_material: yuv_material(yuv_shader::UV)?,
         })
     }
 
@@ -661,47 +865,94 @@ struct VulkanPipe {
     free_rx: mpsc::Receiver<usize>,
 }
 
+#[derive(Default)]
+struct Nv12Stats {
+    /// Frames handed to the writer thread but not yet written to ffmpeg.
+    outstanding: AtomicUsize,
+    queue_max: AtomicUsize,
+    write: WriteStats,
+    /// Times the render thread had to wait for a readback slot to come back.
+    slot_blocks: AtomicU64,
+    slot_wait_ns: AtomicU64,
+    slot_wait_max_ns: AtomicU64,
+    error: Mutex<Option<String>>,
+}
+
+impl Nv12Stats {
+    fn error(&self) -> Option<String> {
+        self.error.lock().unwrap().clone()
+    }
+
+    fn hand_off(&self, tx: &mpsc::Sender<(u64, usize)>, index: u64, slot: usize) -> Result<()> {
+        let outstanding = self.outstanding.fetch_add(1, Ordering::Relaxed) + 1;
+        self.queue_max.fetch_max(outstanding, Ordering::Relaxed);
+        tx.send((index, slot))
+            .map_err(|_| anyhow::anyhow!("NV12 writer stopped before accepting frame {index}"))
+    }
+}
+
 struct Nv12Pipe {
     readback: crate::vulkan_readback::Nv12Readback,
     free: VecDeque<usize>,
-    ptrs: Vec<usize>,
-    frame_bytes: usize,
-    pending: [Option<(u64, usize)>; 2],
-    current_read: Option<usize>,
+    free_rx: mpsc::Receiver<usize>,
+    /// (output frame index, readback slot) recorded into this offscreen
+    /// command-ring slot.  A frame is handed to the writer only after
+    /// `begin_offscreen_frame` has waited on that slot's fence, i.e. the GPU
+    /// copy into the staging mapping is complete.
+    in_flight: [Option<(u64, usize)>; 2],
+    ready_tx: Option<mpsc::Sender<(u64, usize)>>,
+    stats: std::sync::Arc<Nv12Stats>,
 }
 
-fn finish_nv12_pending(
-    pipe: &mut Nv12Pipe,
-    pipeline: &FramePipeline,
-    slot: usize,
-    copy_time: &mut f64,
-) -> Result<f64> {
-    let Some((_index, read_slot)) = pipe.pending[slot].take() else {
-        return Ok(0.0);
-    };
-    let acquire_start = Instant::now();
-    let buf = pipeline.acquire_buf()?;
-    let pool_wait = acquire_start.elapsed().as_secs_f64();
-    let src = unsafe {
-        std::slice::from_raw_parts(pipe.ptrs[read_slot] as *const u8, pipe.frame_bytes)
-    };
-    let dst = unsafe {
-        std::slice::from_raw_parts_mut(pipeline.pool_addrs[buf] as *mut u8, pipe.frame_bytes)
-    };
-    let copy_start = Instant::now();
-    dst.copy_from_slice(src);
-    *copy_time += copy_start.elapsed().as_secs_f64();
-    pipe.free.push_back(read_slot);
-    pipeline.push_job(buf);
-    Ok(pool_wait)
+impl Nv12Pipe {
+    /// Hand the frame whose GPU copy completed (the previous use of
+    /// `frame_slot`) to the writer thread.  The writer reads the staging
+    /// mapping in place, so the render thread never copies a frame or waits
+    /// on a host buffer pool.
+    fn release_finished(&mut self, frame_slot: usize) -> Result<()> {
+        let Some((index, read_slot)) = self.in_flight[frame_slot].take() else {
+            return Ok(());
+        };
+        let tx = self
+            .ready_tx
+            .as_ref()
+            .context("NV12 writer already stopped")?;
+        self.stats.hand_off(tx, index, read_slot)
+    }
+
+    fn acquire_slot(&mut self) -> Result<usize> {
+        if let Some(slot) = self.free.pop_front() {
+            return Ok(slot);
+        }
+        let start = Instant::now();
+        if let Some(error) = self.stats.error() {
+            bail!("NV12 writer failed: {error}");
+        }
+        let slot = match self.free_rx.recv() {
+            Ok(slot) => slot,
+            Err(_) => match self.stats.error() {
+                Some(error) => bail!("NV12 writer failed: {error}"),
+                None => bail!("NV12 writer stopped before returning a readback slot"),
+            },
+        };
+        let waited = start.elapsed().as_nanos() as u64;
+        self.stats.slot_blocks.fetch_add(1, Ordering::Relaxed);
+        self.stats.slot_wait_ns.fetch_add(waited, Ordering::Relaxed);
+        self.stats
+            .slot_wait_max_ns
+            .fetch_max(waited, Ordering::Relaxed);
+        Ok(slot)
+    }
 }
 
 impl FramePipeline {
     fn new(frame_size: usize) -> Self {
         let pool_size = (POOL_TARGET_BYTES / frame_size.max(1)).clamp(8, 32);
+        let mut pool: Vec<Vec<u8>> = (0..pool_size).map(|_| vec![0u8; frame_size]).collect();
+        let pool_addrs = pool.iter_mut().map(|b| b.as_mut_ptr() as usize).collect();
         Self {
-            pool: (0..pool_size).map(|_| vec![0u8; frame_size]).collect(),
-            pool_addrs: Vec::new(),
+            pool,
+            pool_addrs,
             free_pool: Mutex::new(((0..pool_size).collect(), None)),
             free_cv: Condvar::new(),
             jobq: Mutex::new((VecDeque::new(), false)),
@@ -713,14 +964,8 @@ impl FramePipeline {
 
             queue_max: AtomicUsize::new(0),
 
-            write_ns: AtomicU64::new(0),
-            write_count: AtomicU64::new(0),
-            write_max_ns: AtomicU64::new(0),
+            write: WriteStats::default(),
         }
-    }
-
-    fn finish_init(&mut self) {
-        self.pool_addrs = self.pool.iter_mut().map(|b| b.as_mut_ptr() as usize).collect();
     }
 
     fn acquire_buf(&self) -> Result<usize> {
@@ -753,13 +998,7 @@ impl FramePipeline {
         let result: std::io::Result<u64> = (|| {
             let mut busy = 0;
             while let Some(buf) = self.pop_job() {
-                let start = Instant::now();
-                output.write_all(&self.pool[buf])?;
-                let elapsed = start.elapsed().as_nanos() as u64;
-                busy += elapsed;
-                self.write_ns.fetch_add(elapsed, Ordering::Relaxed);
-                self.write_count.fetch_add(1, Ordering::Relaxed);
-                self.write_max_ns.fetch_max(elapsed, Ordering::Relaxed);
+                busy += self.write.record_write(&mut output, &self.pool[buf])?;
                 self.release_buf(buf);
             }
             let start = Instant::now();
@@ -820,7 +1059,11 @@ fn parse_bitrate_bps(raw: &str) -> Option<f64> {
         (s.as_str(), 1.0)
     };
     let num: f64 = num.parse().ok()?;
-    (num > 0.0).then_some(num * mult)
+    if num > 0.0 {
+        Some(num * mult)
+    } else {
+        None
+    }
 }
 
 pub(crate) fn encoder_qp(config: &RenderConfig, width: u32, height: u32) -> u8 {
@@ -838,12 +1081,7 @@ pub(crate) fn encoder_qp(config: &RenderConfig, width: u32, height: u32) -> u8 {
         );
         return 28;
     }
-    let crf = config
-        .bitrate
-        .trim()
-        .parse::<f64>()
-        .unwrap_or(28.0)
-        .round();
+    let crf = config.bitrate.trim().parse::<f64>().unwrap_or(28.0).round();
     crf.clamp(1.0, 51.0) as u8
 }
 
@@ -870,12 +1108,10 @@ pub async fn main() -> Result<()> {
     set_pc_assets_folder(&std::env::args().nth(2).unwrap());
 
     let mut stdin = std::io::stdin().lock();
-    let stdin = &mut stdin;
 
     let mut line = String::new();
     stdin.read_line(&mut line)?;
     let params: RenderParams = serde_json::from_str(line.trim())?;
-    let path = params.path.clone();
 
     line.clear();
     stdin.read_line(&mut line)?;
@@ -886,10 +1122,14 @@ pub async fn main() -> Result<()> {
     };
     info!("Using ffmpeg: {}", ffmpeg);
 
-    let info = params.info.clone();
+    let info = &params.info;
     let fps_f64 = params.config.fps as f64;
-    let ss = if params.config.disable_loading { O } else { 0.1 };
-    let skip = ((ss * fps_f64 - 1e-6).ceil().max(0.)) as u64;
+    let ss = if params.config.disable_loading {
+        O
+    } else {
+        0.1
+    };
+    let skip = (ss * fps_f64 - 1e-6).ceil().max(0.) as u64;
 
     let target_aspect = info.aspect_ratio as f64;
     let (mut vw, mut vh) = params.config.resolution;
@@ -901,31 +1141,37 @@ pub async fn main() -> Result<()> {
         } else {
             vh = (vw as f64 / target_aspect).round() as u32;
         }
-        info!("{}x{} -> {}x{} (target {:.9})", ow, oh, vw, vh, target_aspect);
+        info!(
+            "{}x{} -> {}x{} (target {:.9})",
+            ow, oh, vw, vh, target_aspect
+        );
     }
+
+    let is_crf = params.config.bitrate_control == "CRF";
+    let is_cbr = params.config.bitrate_control.eq_ignore_ascii_case("CBR");
 
     // Start both workers before chart/audio loading. Their process startup,
     // probe and primary scene load then overlap the parent's file/audio work.
     let mut multi = if params.config.multi_gpu {
-        match crate::multi_gpu::prepare(&params, (vw, vh), skip, &ffmpeg) {
-            Ok(prepared) => prepared,
-            Err(error) => {
-                warn!("Multi-GPU preparation failed; using single GPU: {:#}", error);
-                None
-            }
-        }
+        crate::multi_gpu::prepare(&params, (vw, vh), skip, &ffmpeg).unwrap_or_else(|error| {
+            warn!(
+                "Multi-GPU preparation failed; using single GPU: {:#}",
+                error
+            );
+            None
+        })
     } else {
         None
     };
 
-    let mut fs = fs::fs_from_file(&path)?;
+    let mut fs = fs::fs_from_file(&params.path)?;
     let font = FontArc::try_from_vec(load_file("font.ttf").await?)?;
     let mut painter = TextPainter::new(font);
     let mut config = params.config.to_config();
     config.mods = Mods::AUTOPLAY;
     config.interactive = false;
 
-    let (chart, ..) = GameScene::load_chart(fs.deref_mut(), &info)
+    let (chart, ..) = GameScene::load_chart(fs.deref_mut(), info)
         .await
         .with_context(|| tl!("load-chart-failed"))?;
     macro_rules! ld {
@@ -941,7 +1187,6 @@ pub async fn main() -> Result<()> {
     let sfx_click = ld!("click.ogg");
     let sfx_drag = ld!("drag.ogg");
     let sfx_flick = ld!("flick.ogg");
-
 
     let volume_music = std::mem::take(&mut config.volume_music);
     let volume_sfx = std::mem::take(&mut config.volume_sfx);
@@ -986,7 +1231,7 @@ pub async fn main() -> Result<()> {
 
     let audio_buffer_length = video_length + audio_delay.abs();
     let mut output = vec![0.0_f32; (audio_buffer_length * sample_rate_f64).ceil() as usize * 2];
-    
+
     let ss_samples = (ss * sample_rate_f64).round() as usize * 2;
 
     if volume_music != 0.0 {
@@ -998,7 +1243,11 @@ pub async fn main() -> Result<()> {
         let ratio = 1.0 / sample_rate_f64;
 
         if start_index >= output.len() {
-            warn!("Music start position {} exceeds output buffer length {}", start_index, output.len());
+            warn!(
+                "Music start position {} exceeds output buffer length {}",
+                start_index,
+                output.len()
+            );
         } else {
             let output_ptr = output.as_mut_ptr();
             let max_i = (output.len() - start_index) / 2;
@@ -1048,8 +1297,7 @@ pub async fn main() -> Result<()> {
         let offset_f64 = offset as f64;
         let o_offset = O + offset_f64 + audio_delay;
 
-        let sfx_lut =
-        [
+        let sfx_lut = [
             &sfx_click as *const _,
             &sfx_drag as *const _,
             &sfx_click as *const _,
@@ -1081,7 +1329,7 @@ pub async fn main() -> Result<()> {
     let mut pos = O + length + A + audio_delay;
     info!("Ending music start: {:.6}s", pos);
 
-    while place(pos, &ending, volume_music) != 0 && params.config.ending_length > 0.1 {
+    while params.config.ending_length > 0.1 && place(pos, &ending, volume_music) != 0 {
         pos += ending.frame_count() as f64 / sample_rate_f64;
     }
     let mixing_s = mark!("mixing");
@@ -1089,32 +1337,25 @@ pub async fn main() -> Result<()> {
     let audio_bit = params.config.audio_bit;
     let audio_format = params.config.audio_format.to_lowercase();
 
-    let supported_formats = ["flac", "mp3", "aac", "opus", "wav"];
-    if !supported_formats.contains(&audio_format.as_str()) {
-        bail!
-        ("Unsupported audio format: {}. Supported formats are: {}",
-
-            audio_format,
-            supported_formats.join(", ")
-
-        );
-    }
-
     if let Some(bit) = audio_bit {
-        if ![16, 24, 32].contains(&bit)
-        { bail!("Invalid audio bit depth: {}. Supported values are 16, 24, 32.", bit); }
-        if audio_format != "wav"
-        { return Err(anyhow::anyhow!("PCM audio bit depth requires WAV format, but {} was specified", audio_format)); }
+        if ![16, 24, 32].contains(&bit) {
+            bail!(
+                "Invalid audio bit depth: {}. Supported values are 16, 24, 32.",
+                bit
+            );
+        }
+        if audio_format != "wav" {
+            return Err(anyhow::anyhow!(
+                "PCM audio bit depth requires WAV format, but {} was specified",
+                audio_format
+            ));
+        }
     }
 
     let (audio_mux_args, output_format) = if let Some(bit) = audio_bit {
-        (
-            format!("-c:a pcm_f{}le", bit),
-            "wav".to_string(),
-        )
+        (format!("-c:a pcm_f{}le", bit), "wav".to_string())
     } else {
-        match audio_format.as_str()
-        {
+        match audio_format.as_str() {
             "flac" => (
                 "-c:a flac -sample_fmt s32 -bits_per_raw_sample 24 -strict -2".to_string(),
                 "flac".to_string(),
@@ -1123,28 +1364,26 @@ pub async fn main() -> Result<()> {
             "aac" => ("-c:a aac".to_string(), "mp4".to_string()),
             "opus" => ("-c:a libopus".to_string(), "opus".to_string()),
             "wav" => ("-c:a pcm_f16le".to_string(), "wav".to_string()),
-            _ => {
-                warn!("Unknown audio format '{}', using AAC/MP4 as default", audio_format);
-                ("-c:a aac".to_string(), "mp4".to_string())
-            }
+            other => bail!(
+                "Unsupported audio format: {}. Supported formats are: flac, mp3, aac, opus, wav",
+                other
+            ),
         }
     };
 
     let args_str = if target_sample_rate != sample_rate {
-        let resample_filter = format!("aresample=resampler=soxr:precision=33:osr={}:dither_method=triangular", target_sample_rate);
+        let resample_filter = format!(
+            "aresample=resampler=soxr:precision=33:osr={}:dither_method=triangular",
+            target_sample_rate
+        );
         format!(
             "-y -f f32le -ar {} -ac 2 -i - -af {} {} -f {}",
-            sample_rate,
-            resample_filter,
-            audio_mux_args,
-            output_format
+            sample_rate, resample_filter, audio_mux_args, output_format
         )
     } else {
         format!(
             "-y -f f32le -ar {} -ac 2 -i - {} -f {}",
-            sample_rate,
-            audio_mux_args,
-            output_format
+            sample_rate, audio_mux_args, output_format
         )
     };
 
@@ -1168,9 +1407,17 @@ pub async fn main() -> Result<()> {
     let audio_job = std::thread::Builder::new()
         .name("audio-encode".to_owned())
         .spawn(move || -> Result<()> {
-            let mut writer = BufWriter::new(audio_input);
+            let mut writer = audio_input;
+            let mut buf: Vec<u8> = Vec::with_capacity(1 << 16);
             for sample in output.into_iter().skip(ss_samples) {
-                writer.write_all(&sample.to_le_bytes())?;
+                buf.extend_from_slice(&sample.to_le_bytes());
+                if buf.len() >= 1 << 15 {
+                    writer.write_all(&buf)?;
+                    buf.clear();
+                }
+            }
+            if !buf.is_empty() {
+                writer.write_all(&buf)?;
             }
             drop(writer);
             let audio_status = proc.wait()?;
@@ -1196,25 +1443,24 @@ pub async fn main() -> Result<()> {
         Ok(())
     };
 
-
-
     let qp = encoder_qp(&params.config, vw, vh);
     if let Some(prepared) = multi.take() {
-        match prepared.run(
-            &output_path,
-            audio_output_file.path(),
-            &audio_mux_args,
-            &mut finish_audio,
-        ) {
+        match prepared.run(&output_path, audio_output_file.path(), &mut finish_audio) {
             Ok(()) => {
                 let end_to_end = process_start.elapsed().as_secs_f64();
-                info!("Render Time: {:.2?}", render_start_time.elapsed());
-                info!("End-to-End Time: {:.2}s", end_to_end);
+                info!(
+                    "Render Time: {:.2?} | End-to-End Time: {:.2}s",
+                    render_start_time.elapsed(),
+                    end_to_end
+                );
                 send(IPCEvent::Done(end_to_end));
                 return Ok(());
             }
             Err(error) => {
-                warn!("Multi-GPU rendering failed; restarting on a single GPU: {:#}", error);
+                warn!(
+                    "Multi-GPU rendering failed; restarting on a single GPU: {:#}",
+                    error
+                );
             }
         }
     }
@@ -1239,13 +1485,18 @@ pub async fn main() -> Result<()> {
     let vulkan_video = video_context.is_some();
     let vulkan_av1 = vulkan_video && want_vulkan_av1;
     let vulkan_codec = if vulkan_av1 { "AV1" } else { "H.264" };
-    if vulkan_av1 && params.config.bitrate_control.eq_ignore_ascii_case("CBR") {
+    if vulkan_av1 && is_cbr {
         let bitrate = parse_bitrate_bps(&params.config.bitrate)
             .filter(|bps| bps.is_finite() && *bps >= 1.0 && *bps <= u64::MAX as f64)
             .context("Invalid Vulkan AV1 CBR bitrate")? as u64;
         if !video_context.as_mut().unwrap().enable_av1_cbr(
-            bitrate, params.config.fps,
-            params.config.fps.saturating_mul(KEYFRAME_INTERVAL_SECS).max(1),
+            bitrate,
+            params.config.fps,
+            params
+                .config
+                .fps
+                .saturating_mul(KEYFRAME_INTERVAL_SECS)
+                .max(1),
         ) {
             bail!("The Vulkan AV1 device does not support the requested CBR bitrate");
         }
@@ -1266,9 +1517,9 @@ pub async fn main() -> Result<()> {
         qp
     );
     if want_vulkan_video {
-        if vulkan_av1 && params.config.bitrate_control.eq_ignore_ascii_case("CBR") {
+        if vulkan_av1 && is_cbr {
             info!("Vulkan AV1 native CBR target: {}", params.config.bitrate);
-        } else if params.config.bitrate_control.eq_ignore_ascii_case("CBR") {
+        } else if is_cbr {
             info!(
                 "Vulkan encoder is constant-QP: CBR target '{}' mapped to qp={}",
                 params.config.bitrate, qp
@@ -1281,22 +1532,19 @@ pub async fn main() -> Result<()> {
         }
     }
 
+    let even_dims = vw % 2 == 0 && vh % 2 == 0;
+    let rgba_frame_bytes = vw as u64 * vh as u64 * 4;
+    let nv12_frame_bytes = vw as u64 * vh as u64 * 3 / 2;
     // Vulkan H.264 encodes straight from offscreen frames and needs the same
     // double-buffered YUV/MSAA targets as the ffmpeg NV12 readback path.
-    let vulkan_h264_offscreen =
-        vulkan_video && !vulkan_av1 && vw % 2 == 0 && vh % 2 == 0;
-    let yuv_count = if (!vulkan_video && vw % 2 == 0 && vh % 2 == 0)
-        || vulkan_h264_offscreen
-    {
-        2
-    } else {
-        1
-    };
+    let vulkan_h264_offscreen = vulkan_video && !vulkan_av1 && even_dims;
+    let yuv_count = if even_dims && !vulkan_av1 { 2 } else { 1 };
     let yuvs: Vec<YuvTarget> = (0..yuv_count)
         .filter_map(|_| YuvTarget::new(vw, vh).ok())
         .collect();
+    let nv12_readback_slots = ((96u64 << 20) / nv12_frame_bytes.max(1)).clamp(8, 24) as usize;
     let mut ffmpeg_nv12 = if !vulkan_video && yuvs.len() == 2 {
-        match crate::vulkan_readback::Nv12Readback::new(vw, vh, 8) {
+        match crate::vulkan_readback::Nv12Readback::new(vw, vh, nv12_readback_slots) {
             Some(readback) => {
                 info!(
                     "ffmpeg NV12: Vulkan async readback, {} slots, {:.2} MB/frame",
@@ -1306,9 +1554,7 @@ pub async fn main() -> Result<()> {
                 Some(readback)
             }
             None => {
-                warn!(
-                    "ffmpeg NV12: readback ring creation failed, falling back to RGBA readback"
-                );
+                warn!("ffmpeg NV12: readback ring creation failed, falling back to RGBA readback");
                 None
             }
         }
@@ -1322,10 +1568,10 @@ pub async fn main() -> Result<()> {
         .map(|_| Rc::new(MSRenderTarget::new((vw, vh), config.sample_count)))
         .collect();
     let mst_slot = Rc::new(Cell::new(0usize));
-    let my_time: Rc<RefCell<f64>> = Rc::new(RefCell::new(0.));
+    let my_time = Rc::new(Cell::new(0.0_f64));
     let tm = TimeManager::manual(Box::new({
         let my_time = Rc::clone(&my_time);
-        move || *(*my_time).borrow()
+        move || my_time.get()
     }));
     if offscreen_frames && !crate::vulkan_readback::enable_offscreen_video() {
         bail!("failed to enable the Vulkan offscreen video mode");
@@ -1334,20 +1580,29 @@ pub async fn main() -> Result<()> {
     let player = build_player(&params.config).await?;
     let mut main = Main::new(
         Box::new(
-            LoadingScene::new(GameMode::Normal, info, config, fs, Some(player), None, None).await?,
+            LoadingScene::new(
+                GameMode::Normal,
+                params.info,
+                config,
+                fs,
+                Some(player),
+                None,
+                None,
+            )
+            .await?,
         ),
         tm,
         {
-            let msts = Rc::new(msts.iter().cloned().collect::<Vec<_>>());
+            let msts = Rc::new(msts.clone());
             let mst_slot = Rc::clone(&mst_slot);
             move || Some(msts[mst_slot.get()].input())
         },
     )
-        .await?;
+    .await?;
     main.top_level = false;
     main.viewport = Some((0, 0, vw as _, vh as _));
 
-    *my_time.borrow_mut() = 0.;
+    my_time.set(0.);
     main.update()?;
     mark!("player + scene load");
 
@@ -1355,89 +1610,11 @@ pub async fn main() -> Result<()> {
     const A: f64 = 1.0;
 
     let fps = params.config.fps;
-    let frames = (video_length * fps as f64).ceil() as u64;
-    let out_frames = frames.saturating_sub(skip);
+    let out_frames = frame_count.saturating_sub(skip);
     send(IPCEvent::StartRender(out_frames));
 
-    static VULKAN_PROBE_LOCK: Mutex<()> = Mutex::new(());
-
-    fn test_encoder(ffmpeg: &Path, encoder: &str) -> Result<(bool, String)> {
-        let _vulkan_guard = if encoder.ends_with("_vulkan") {
-            Some(VULKAN_PROBE_LOCK.lock().unwrap_or_else(|e| e.into_inner()))
-        } else {
-            None
-        };
-        let mut cmd = Command::new(ffmpeg);
-
-        if encoder.ends_with("_vulkan") {
-            cmd.args(&[
-                "-init_hw_device", "vulkan=vk",
-                "-f", "lavfi",
-                "-i", "testsrc=duration=0.1:size=320x240:rate=30",
-                "-filter_hw_device", "vk",
-                "-vf", "format=nv12,hwupload",
-                "-c:v", encoder,
-                "-f", "null", "-",
-            ]);
-        } else {
-            cmd.args(&[
-                "-f", "lavfi",
-                "-i", "testsrc2=size=320x240:rate=30:duration=0.3",
-                "-c:v", encoder,
-                "-f", "null", "-",
-            ]);
-        }
-
-        cmd.arg("-loglevel")
-            .arg("warning")
-            .arg("-hide_banner")
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-
-        let output = cmd
-            .output()
-            .with_context(|| format!("Failed to start encoder test for {}", encoder))?;
-
-        let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
-        Ok((output.status.success(), stderr))
-    }
-
-    #[derive(Clone, Copy)]
-    struct DxEncoder {
-        name: &'static str,
-        hw: &'static str,
-        pix: &'static str,
-    }
-
-    fn probe_dx_encoder(ffmpeg: &Path, enc: DxEncoder) -> bool {
-        let device = format!("{}={}", enc.hw, DX_DEVICE);
-        let mut cmd = Command::new(ffmpeg);
-        cmd.args([
-            "-init_hw_device",
-            device.as_str(),
-            "-filter_hw_device",
-            DX_DEVICE,
-            "-f",
-            "lavfi",
-            "-i",
-            "testsrc2=size=640x360:rate=30:duration=0.3",
-            "-vf",
-            "format=nv12,hwupload",
-            "-c:v",
-            enc.name,
-            "-pix_fmt",
-            enc.pix,
-        ]);
-        cmd.args(["-bf", "0"]);
-        cmd.args(["-f", "null", "-", "-loglevel", "error"]);
-        cmd.arg("-hide_banner")
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null());
-        matches!(cmd.output(), Ok(out) if out.status.success())
-    }
-
     let mut hw_detected = EncoderAvailability::default();
-    if params.config.hardware_accel {
+    if params.config.hardware_accel && params.config.encoder != "cpu" && !vulkan_video {
         let nv = hw_detect::detect_nvidia();
         let qsv = hw_detect::detect_intel_qsv();
         let amf = hw_detect::detect_amd();
@@ -1449,32 +1626,26 @@ pub async fn main() -> Result<()> {
             hw_detected.set(V_QSV[i], on && qsv);
             hw_detected.set(V_AMF[i], on && amf);
             hw_detected.set(V_VK[i], on && vk);
-            hw_detected.set(V_CUVID[i], on && nv);
         }
     }
 
     let mut encoder_availability = EncoderAvailability::default();
     let mut hw_errors: Vec<String> = Vec::new();
 
-    let codec_idx = match params.config.video_codec.as_str() {
-        "hevc" => 1usize,
-        "av1" => 2,
-        _ => 0,
-    };
+    let codec_idx = codec_index(&params.config.video_codec);
     let vendor_groups = [V_NV, V_QSV, V_AMF, V_VK];
-    let vendor_order: &[usize] = match params.config.encoder.as_str() {
-        "cpu" => &[],
-        "amf" => &[2, 0, 1, 3],
-        "qsv" => &[1, 0, 2, 3],
-        "vulkan" => &[3, 0, 1, 2],
-        _ => &[0, 1, 2, 3],
+    let vendor_order: &[usize] = if vulkan_video {
+        &[]
+    } else {
+        match params.config.encoder.as_str() {
+            "cpu" => &[],
+            "amf" => &[2, 0, 1, 3],
+            "qsv" => &[1, 0, 2, 3],
+            "vulkan" => &[3, 0, 1, 2],
+            _ => &[0, 1, 2, 3],
+        }
     };
     for &gi in vendor_order {
-        // The built-in Vulkan encoder produces the stream itself; probing
-        // ffmpeg's encoders would only mislabel the run and waste ~0.5s.
-        if vulkan_video {
-            break;
-        }
         let group = vendor_groups[gi];
         if !hw_detected.get(group[0]) {
             continue;
@@ -1484,7 +1655,7 @@ pub async fn main() -> Result<()> {
             .map(|&name| {
                 let ff = ffmpeg.clone();
                 std::thread::spawn(move || {
-                    let (ok, err) = test_encoder(Path::new(&ff), name)
+                    let (ok, err) = probe_encoder(Path::new(&ff), name, None)
                         .unwrap_or_else(|e| (false, format!("test error: {e}")));
                     (name, ok, err)
                 })
@@ -1503,90 +1674,13 @@ pub async fn main() -> Result<()> {
                 Err(_) => hw_errors.push("encoder probe thread panicked".to_owned()),
             }
         }
-        if ok_for_codec { break; }
-    }
-
-    // This will be a future feature (cuvid)
-    for name in V_CUVID {
-        if !hw_detected.get(name) || vulkan_video {
-            continue;
+        if ok_for_codec {
+            break;
         }
-        let (encoder_name, container_format) = if name == "h264_cuvid" {
-            ("libx264", "mpegts")
-        } else if name == "hevc_cuvid" {
-            ("libx265", "mpegts")
-        } else {
-            ("libsvtav1", "matroska")
-        };
-
-        let mut encode_cmd = Command::new(&ffmpeg);
-        encode_cmd.args(&[
-            "-f", "lavfi",
-            "-i", "testsrc=duration=1:size=320x240:rate=30",
-            "-vf", "format=yuv420p",
-            "-c:v", encoder_name,
-            "-t", "0.5",
-            "-f", container_format,
-            "-"
-        ])
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null());
-
-        let mut decode_cmd = Command::new(&ffmpeg);
-        decode_cmd.args(&[
-            "-hwaccel", "cuvid",
-            "-hwaccel_device", "0",
-            "-c:v", name,
-            "-f", container_format,
-            "-i", "-",
-            "-f", "null",
-            "-"
-        ])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::null())
-            .stderr(Stdio::piped());
-
-        let mut encoded = match encode_cmd.spawn() {
-            Ok(child) => child,
-            Err(e) => {
-                hw_errors.push(format!("{} test encode setup failed: {}", name, e));
-                continue;
-            }
-        };
-
-        decode_cmd.stdin(encoded.stdout.unwrap());
-
-        let ok = match decode_cmd.output() {
-            Ok(output) => {
-                if !output.status.success() {
-                    let mut enc_err = String::new();
-                    if let Some(mut e) = encoded.stderr.take() {
-                        let _ = std::io::Read::read_to_string(&mut e, &mut enc_err);
-                    }
-                    let stderr = String::from_utf8_lossy(&output.stderr);
-                    hw_errors.push(format!(
-                        "{} decode test failed (code {}):\n{}{}",
-                        name,
-                        output.status.code().unwrap_or(-1),
-                        stderr.trim(),
-                        if enc_err.trim().is_empty() {
-                            String::new()
-                        } else {
-                            format!("\n[encoder side]\n{}", enc_err.trim())
-                        }
-                    ));
-                }
-                output.status.success()
-            }
-            Err(e) => {
-                hw_errors.push(format!("{} decode test execution failed: {}", name, e));
-                false
-            }
-        };
-        encoder_availability.set(name, ok);
     }
+
     if !vulkan_video {
-        if let Ok((ok, err)) = test_encoder(ffmpeg.as_ref(), "libsvtav1") {
+        if let Ok((ok, err)) = probe_encoder(Path::new(&ffmpeg), "libsvtav1", None) {
             encoder_availability.set("libsvtav1", ok);
             if !ok {
                 hw_errors.push(format!("libsvtav1 test failed:\n{}", err.trim()));
@@ -1595,7 +1689,12 @@ pub async fn main() -> Result<()> {
     }
 
     let encoder_type = params.config.encoder.as_str();
-    let codec_vendors = [V_NV[codec_idx], V_QSV[codec_idx], V_AMF[codec_idx], V_VK[codec_idx]];
+    let codec_vendors = [
+        V_NV[codec_idx],
+        V_QSV[codec_idx],
+        V_AMF[codec_idx],
+        V_VK[codec_idx],
+    ];
     let any_vendor_hw = codec_vendors.iter().any(|n| encoder_availability.get(n));
 
     let want_dx = params.config.hardware_accel
@@ -1605,41 +1704,49 @@ pub async fn main() -> Result<()> {
             "auto" => !any_vendor_hw,
             _ => false,
         };
-    const DX12_H264: DxEncoder = DxEncoder { name: "h264_d3d12va", hw: "d3d12va", pix: "d3d12" };
-    const DX12_HEVC: DxEncoder = DxEncoder { name: "hevc_d3d12va", hw: "d3d12va", pix: "d3d12" };
-    const DX12_AV1: DxEncoder = DxEncoder { name: "av1_d3d12va", hw: "d3d12va", pix: "d3d12" };
-    let dx_candidates = [match params.config.video_codec.as_str() {
-        "hevc" => DX12_HEVC,
-        "av1" => DX12_AV1,
+    const DX12_H264: DxEncoder = DxEncoder {
+        name: "h264_d3d12va",
+        hw: "d3d12va",
+        pix: "d3d12",
+    };
+    const DX12_HEVC: DxEncoder = DxEncoder {
+        name: "hevc_d3d12va",
+        hw: "d3d12va",
+        pix: "d3d12",
+    };
+    const DX12_AV1: DxEncoder = DxEncoder {
+        name: "av1_d3d12va",
+        hw: "d3d12va",
+        pix: "d3d12",
+    };
+    let dx_default = match codec_idx {
+        1 => DX12_HEVC,
+        2 => DX12_AV1,
         _ => DX12_H264,
-    }];
+    };
     let mut dx_selected: Option<DxEncoder> = None;
     let mut dx_codec_switched: Option<&str> = None;
     if want_dx {
-        let mut tried = String::new();
-        for enc in &dx_candidates {
-            if probe_dx_encoder(ffmpeg.as_ref(), *enc) {
-                info!(
-                    "  DX upload path: probe OK -> {} ({} default device, -pix_fmt {}, -bf 0)",
-                    enc.name, enc.hw, enc.pix
-                );
-                dx_selected = Some(*enc);
-                break;
-            }
-            tried.push_str(&format!("{}/{} ", enc.name, enc.hw));
-        }
-        if dx_selected.is_none() {
-            for (codec, enc) in [
-                ("hevc", DX12_HEVC),
-                ("h264", DX12_H264),
-                ("av1", DX12_AV1),
-            ] {
-                if codec == params.config.video_codec.as_str() {
+        let tried = format!("{}/{}", dx_default.name, dx_default.hw);
+        if probe_dx(Path::new(&ffmpeg), dx_default) {
+            info!(
+                "  DX upload path: probe OK -> {} ({} default device, -pix_fmt {}, -bf 0)",
+                dx_default.name, dx_default.hw, dx_default.pix
+            );
+            dx_selected = Some(dx_default);
+        } else {
+            for (codec, enc) in [("hevc", DX12_HEVC), ("h264", DX12_H264), ("av1", DX12_AV1)] {
+                if codec_index(codec) == codec_idx {
                     continue;
                 }
-                if probe_dx_encoder(ffmpeg.as_ref(), enc) {
-                    info!("  DX upload path: {} unavailable ({}), switching codec to {} via {}",
-                        params.config.video_codec, tried.trim_end(), codec.to_uppercase(), enc.name);
+                if probe_dx(Path::new(&ffmpeg), enc) {
+                    info!(
+                        "  DX upload path: {} unavailable ({}), switching codec to {} via {}",
+                        params.config.video_codec,
+                        tried,
+                        codec.to_uppercase(),
+                        enc.name
+                    );
                     dx_selected = Some(enc);
                     dx_codec_switched = Some(codec);
                     break;
@@ -1647,7 +1754,10 @@ pub async fn main() -> Result<()> {
             }
         }
         if dx_selected.is_none() {
-            warn!("  DX upload path: all probes failed ({}), falling back to other encoders", tried.trim_end());
+            warn!(
+                "  DX upload path: all probes failed ({}), falling back to other encoders",
+                tried
+            );
         }
         if let Some(codec) = dx_codec_switched {
             warn!(
@@ -1712,7 +1822,10 @@ pub async fn main() -> Result<()> {
         }
     }
     if vulkan_video {
-        info!("  Selected encoder: Vulkan Video {} (built-in; ffmpeg remuxes with -c:v copy)", vulkan_codec);
+        info!(
+            "  Selected encoder: Vulkan Video {} (built-in; ffmpeg remuxes with -c:v copy)",
+            vulkan_codec
+        );
     } else {
         info!("  Selected encoder: {}", ffmpeg_encoder);
     }
@@ -1730,11 +1843,17 @@ pub async fn main() -> Result<()> {
     }
     info!("=========================");
 
-    let ffmpeg_preset = match ffmpeg_encoder {
-        "h264_amf" | "hevc_amf" | "av1_amf" => "-quality",
-        "h264_vulkan" | "hevc_vulkan" | "av1_vulkan" => "-preset",
-        "libaom-av1" => "-cpu-used",
-        "librav1e" => "-speed",
+    let encoder_kind = EncoderKind::of(ffmpeg_encoder);
+    let is_vulkan_encoder = encoder_kind == EncoderKind::Vulkan;
+    let is_hw_encoder = matches!(
+        encoder_kind,
+        EncoderKind::Nvenc | EncoderKind::Qsv | EncoderKind::Amf
+    );
+
+    let ffmpeg_preset = match encoder_kind {
+        EncoderKind::Amf => "-quality",
+        EncoderKind::Vulkan => "-preset",
+        EncoderKind::Software if ffmpeg_encoder == "libaom-av1" => "-cpu-used",
         _ => "-preset",
     };
 
@@ -1755,16 +1874,20 @@ pub async fn main() -> Result<()> {
     let preset0 = preset_words.first().copied().unwrap_or("medium");
     let rank = speed_rank(preset0);
     let speed_table = |t: [&'static str; 7]| t[rank as usize].to_string();
-    let ffmpeg_preset_name: String = match ffmpeg_encoder {
-        "h264_nvenc" | "hevc_nvenc" | "av1_nvenc" => match preset_words.get(1) {
-            Some(w) if w.len() >= 2 && w.starts_with('p') && w[1..].chars().all(|c| c.is_ascii_digit()) => {
+    let ffmpeg_preset_name: String = match encoder_kind {
+        EncoderKind::Nvenc => match preset_words.get(1) {
+            Some(w)
+                if w.len() >= 2
+                    && w.starts_with('p')
+                    && w[1..].chars().all(|c| c.is_ascii_digit()) =>
+            {
                 (*w).to_string()
             }
             Some(w) => format!("p{}", speed_rank(w) + 1),
             None => format!("p{}", rank + 1),
         },
-        "h264_qsv" | "hevc_qsv" | "av1_qsv" => preset0.to_string(),
-        "h264_amf" | "hevc_amf" | "av1_amf" => match preset_words.get(2) {
+        EncoderKind::Qsv => preset0.to_string(),
+        EncoderKind::Amf => match preset_words.get(2) {
             Some(w) => (*w).to_string(),
             None => match rank {
                 0..=2 => "speed",
@@ -1773,32 +1896,35 @@ pub async fn main() -> Result<()> {
             }
             .to_string(),
         },
-        "h264_vulkan" | "hevc_vulkan" | "av1_vulkan" => preset_words
+        EncoderKind::Vulkan => preset_words
             .first()
             .copied()
             .unwrap_or("default")
             .to_string(),
-        "libsvtav1" => speed_table(["12", "12", "10", "8", "6", "4", "2"]),
-        "libaom-av1" => speed_table(["8", "8", "7", "6", "5", "4", "3"]),
-        "librav1e" => speed_table(["10", "10", "9", "8", "7", "6", "5"]),
-        _ => preset0.to_string(),
+        EncoderKind::Software if ffmpeg_encoder == "libsvtav1" => {
+            speed_table(["12", "12", "10", "8", "6", "4", "2"])
+        }
+        EncoderKind::Software if ffmpeg_encoder == "libaom-av1" => {
+            speed_table(["8", "8", "7", "6", "5", "4", "3"])
+        }
+        EncoderKind::Software => preset0.to_string(),
     };
 
     if vulkan_video {
         info!("  Speed preset: (built-in Vulkan Video encoder; the ffmpeg preset is not used)");
-    } else if ffmpeg_encoder.ends_with("_vulkan") {
+    } else if is_vulkan_encoder {
         info!("  Speed preset: (vulkan encoder takes no preset, ignoring the configured one)");
     } else {
         info!("  Speed preset: {} {}", ffmpeg_preset, ffmpeg_preset_name);
     }
 
-    let bitrate_control = if params.config.bitrate_control == "CRF" {
-        match ffmpeg_encoder {
-            "h264_nvenc" | "hevc_nvenc" | "av1_nvenc" => "-cq",
-            "h264_qsv" | "hevc_qsv" | "av1_qsv" => "-q",
-            "h264_amf" | "hevc_amf" | "av1_amf" => "-qp_p",
-            "h264_vulkan" | "hevc_vulkan" | "av1_vulkan" => "-qp",
-            _ => "-crf",
+    let bitrate_control = if is_crf {
+        match encoder_kind {
+            EncoderKind::Nvenc => "-cq",
+            EncoderKind::Qsv => "-q",
+            EncoderKind::Amf => "-qp_p",
+            EncoderKind::Vulkan => "-qp",
+            EncoderKind::Software => "-crf",
         }
     } else {
         "-b:v"
@@ -1861,13 +1987,12 @@ pub async fn main() -> Result<()> {
         }
     }
 
-
     if vulkan_video {
         info!("Readback: none (Vulkan encoder reads GPU NV12 directly)");
     } else if nv12_mode {
         info!(
             "Readback: Vulkan NV12 {:.2} MB/frame, async ring (no per-frame fence wait)",
-            (vw as f64 * vh as f64 * 1.5) / 1048576.
+            nv12_frame_bytes as f64 / 1048576.
         );
     } else {
         info!(
@@ -1876,22 +2001,38 @@ pub async fn main() -> Result<()> {
         );
     }
 
-    let video_url = "-".to_owned();
-    let global_args = "-y";
+    // Tag the rawvideo frames as BT.709 limited range (SMPTE 170M for SD).
+    // These are input options so ffmpeg attaches them to the decoded frames
+    // and the encoder inherits the colour metadata.  Passing them as output
+    // options instead makes ffmpeg auto-insert an auto_scale swscale pass
+    // (YUV -> RGB -> YUV) for every frame because the raw frames are
+    // untagged, which hides encoder speedups behind a CPU colour conversion.
+    let color_args = if vh > 576 {
+        "-colorspace bt709 -color_primaries bt709 -color_trc bt709 -color_range tv "
+    } else {
+        "-colorspace smpte170m -color_primaries smpte170m -color_trc smpte170m -color_range tv "
+    };
     let mut input_args = String::new();
     if vulkan_video {
         let input_format = if vulkan_av1 { "ivf" } else { "h264" };
-        write!(&mut input_args, "-f {input_format} -r {fps} -i {video_url} -i")?;
+        write!(&mut input_args, "-f {input_format} -r {fps} -i - -i")?;
     } else {
         let pix = if nv12_mode { "nv12" } else { "rgba" };
+        let raw_frame_bytes = if nv12_mode {
+            nv12_frame_bytes
+        } else {
+            rgba_frame_bytes
+        };
+        let queue_budget = if params.config.ffmpeg_thread {
+            128u64 << 20
+        } else {
+            64u64 << 20
+        };
+        let queue_frames = (queue_budget / raw_frame_bytes.max(1)).clamp(8, 64);
         write!(
             &mut input_args,
-            "-f rawvideo -c:v rawvideo -s {vw}x{vh} -r {fps} -pix_fmt {pix}"
+            "{color_args}-f rawvideo -c:v rawvideo -thread_queue_size {queue_frames} -s {vw}x{vh} -r {fps} -pix_fmt {pix} -i - -i"
         )?;
-        if params.config.ffmpeg_thread {
-            input_args.push_str(" -thread_queue_size 2048");
-        }
-        write!(&mut input_args, " -i {video_url} -i")?;
     }
 
     let video = if audio_format == "flac" && params.config.video {
@@ -1906,19 +2047,6 @@ pub async fn main() -> Result<()> {
     let null_sink = std::env::var_os("PHITK_NULL_SINK").is_some();
     let video_mux = if null_sink { "null" } else { video };
 
-    let is_vulkan_encoder = ffmpeg_encoder.ends_with("_vulkan");
-    let is_hw_encoder = matches!(
-        ffmpeg_encoder,
-        "h264_nvenc"
-            | "hevc_nvenc"
-            | "av1_nvenc"
-            | "h264_qsv"
-            | "hevc_qsv"
-            | "av1_qsv"
-            | "h264_amf"
-            | "hevc_amf"
-            | "av1_amf"
-    );
     let dx = dx_selected;
     let vf_arg = if nv12_mode {
         // The pipe already carries NV12.  Only the GPU-upload encoders need a
@@ -1943,17 +2071,16 @@ pub async fn main() -> Result<()> {
     if let Some(enc) = &dx {
         out_extra.push_str(&format!(" -pix_fmt {}", enc.pix));
         out_extra.push_str(" -bf 0");
-
     }
 
-    let is_crf = params.config.bitrate_control == "CRF";
     let av1_quality_extra: &str = match ffmpeg_encoder {
         "libsvtav1" => " -svtav1-params tune=0:enable-tf=1:aq-mode=2",
 
         // Not using it for now because it's too slow
         "libaom-av1" => {
-            if is_crf { " -b:v 0 -aq-mode 1 -enable-restoration 1 -lag-in-frames 35" }
-            else {
+            if is_crf {
+                " -b:v 0 -aq-mode 1 -enable-restoration 1 -lag-in-frames 35"
+            } else {
                 " -aq-mode 1 -enable-restoration 1 -lag-in-frames 35"
             }
         }
@@ -1963,53 +2090,47 @@ pub async fn main() -> Result<()> {
     out_extra.push_str(av1_quality_extra);
     if !av1_quality_extra.is_empty() {
         info!("  AV1 quality:{}", av1_quality_extra);
-        if speed_rank(preset_words.first().copied().unwrap_or("medium")) <= 3 { info!("  Note: for the best AV1 quality pick the VerySlow speed preset (SVT-AV1 preset 2)"); }
-    out_extra.push_str(if vh > 576 {
-        " -colorspace bt709 -color_primaries bt709 -color_trc bt709 -color_range tv" } else
-    {
-        " -colorspace smpte170m -color_primaries smpte170m -color_trc smpte170m -color_range tv"
-    });
-    if dx.is_none()
-        && matches!(
-            ffmpeg_encoder,
-            "libsvtav1" | "libaom-av1" | "librav1e" | "av1_nvenc"
-        )
-    {
+        if rank <= 3 {
+            info!("  Note: for the best AV1 quality pick the VerySlow speed preset (SVT-AV1 preset 2)");
+        }
+    }
+    // 8-bit encoders (including av1_nvenc fed NV12 from the readback ring)
+    // stay 8-bit so ffmpeg never inserts a CPU swscale for 10-bit output.
+    if dx.is_none() && matches!(ffmpeg_encoder, "libsvtav1" | "libaom-av1") {
         out_extra.push_str(" -pix_fmt yuv420p10le");
     }
-    }
 
-    let async_depth = "-async_depth 4"; // Four frames in flight for Vulkan encoders.
+    // Keep NVENC's internal queue deeper than ffmpeg's default of 4 so a
+    // short stall in the pipe does not leave the encoder waiting for input.
+    let nvenc_args = if encoder_kind == EncoderKind::Nvenc {
+        "-async_depth 8"
+    } else {
+        ""
+    };
     let args2 = if null_sink {
         "-c:v rawvideo -map 0:v:0 -f null".to_string()
     } else if vulkan_video {
         let duration = out_frames as f64 / fps.max(1) as f64;
         format!(
-            "{} -c:v copy -map 0:v:0 -map 1:a:0 -t {duration:.6} -f {}",
-            audio_mux_args, video_mux,
+            "-c:a copy -c:v copy -map 0:v:0 -map 1:a:0 -t {duration:.6} -f {}",
+            video_mux,
         )
     } else if is_vulkan_encoder {
         // Vulkan encoders use -quality rather than the software/NVENC -preset.
         format!(
-            "{} -c:v {} {} {} -map 0:v:0 -map 1:a:0 -shortest {} {} -f {}",
-            audio_mux_args,
-            ffmpeg_encoder,
-            bitrate_control,
-            params.config.bitrate,
-            out_extra,
-            async_depth,
-            video_mux,
+            "-c:a copy -c:v {} {} {} -map 0:v:0 -map 1:a:0 -shortest {} -async_depth 4 -f {}",
+            ffmpeg_encoder, bitrate_control, params.config.bitrate, out_extra, video_mux,
         )
     } else {
         format!(
-            "{} -c:v {} {} {} {} {} -map 0:v:0 -map 1:a:0 -shortest {} -f {}",
-            audio_mux_args,
+            "-c:a copy -c:v {} {} {} {} {} {} -map 0:v:0 -map 1:a:0 -shortest {} -f {}",
             ffmpeg_encoder,
             bitrate_control,
             params.config.bitrate,
             ffmpeg_preset,
             ffmpeg_preset_name,
             out_extra,
+            nvenc_args,
             video_mux,
         )
     };
@@ -2018,11 +2139,13 @@ pub async fn main() -> Result<()> {
     info!("ffmpeg video args: {}", args2);
     let mut proc = {
         let mut cmd = cmd_hidden(&ffmpeg);
-        cmd.args(global_args.split_whitespace());
+        cmd.arg("-y");
         cmd.args(["-progress", "pipe:2", "-nostats"]);
         if is_vulkan_encoder && !vulkan_video {
-            cmd.arg("-init_hw_device").arg("vulkan=vk")
-               .arg("-filter_hw_device").arg("vk");
+            cmd.arg("-init_hw_device")
+                .arg("vulkan=vk")
+                .arg("-filter_hw_device")
+                .arg("vk");
         } else if let Some(enc) = dx.as_ref().filter(|_| !vulkan_video) {
             cmd.arg("-init_hw_device")
                 .arg(format!("{}={}", enc.hw, DX_DEVICE))
@@ -2041,194 +2164,227 @@ pub async fn main() -> Result<()> {
             .with_context(|| tl!("run-ffmpeg-failed"))?
     };
 
+    let video_stderr =
+        drain_stderr_with_progress(proc.stderr.take().unwrap(), ffmpeg_frames.clone());
 
-    let video_stderr = drain_stderr_with_progress(proc.stderr.take().unwrap(), ffmpeg_frames.clone());
-
-    let frame_size = vw as usize * vh as usize * 4;
+    let frame_size = rgba_frame_bytes as usize;
 
     let mut ffmpeg_stdin = Some(proc.stdin.take().unwrap());
-    let keyframe_interval = (fps.saturating_mul(KEYFRAME_INTERVAL_SECS)).max(1) as u64;
+    let keyframe_interval = fps.saturating_mul(KEYFRAME_INTERVAL_SECS).max(1) as u64;
     let vulkan_transport_failed = std::sync::Arc::new(AtomicBool::new(false));
 
-    let (mut vulkan_pipe, pipeline, writer, encoder_thread, mut nv12_pipe, nv12_pipeline) =
-        if let Some(context) = video_context.take() {
-            let nv12_raw = (0..context.source_count())
-                .map(|slot| context.nv12_raw(slot))
-                .collect::<Vec<_>>();
-            let copy_signals = (0..context.source_count())
-                .map(|slot| context.copy_semaphore_raw(slot))
-                .collect::<Vec<_>>();
+    let (mut vulkan_pipe, pipeline, writer, encoder_thread, mut nv12_pipe) = if let Some(context) =
+        video_context.take()
+    {
+        let nv12_raw = (0..context.source_count())
+            .map(|slot| context.nv12_raw(slot))
+            .collect::<Vec<_>>();
+        let copy_signals = (0..context.source_count())
+            .map(|slot| context.copy_semaphore_raw(slot))
+            .collect::<Vec<_>>();
 
-            let slot_count = nv12_raw.len();
-            let (job_tx, job_rx) = mpsc::channel::<(u64, usize)>();
-            let (result_tx, result_rx) = mpsc::channel::<(u64, Option<Vec<u8>>)>();
-            let (free_tx, free_rx) = mpsc::channel::<usize>();
-            let context = SendVideoContext(context);
-            let encoder_failed = std::sync::Arc::clone(&vulkan_transport_failed);
+        let slot_count = nv12_raw.len();
+        let (job_tx, job_rx) = mpsc::channel::<(u64, usize)>();
+        let (result_tx, result_rx) = mpsc::channel::<(u64, Option<Vec<u8>>)>();
+        let (free_tx, free_rx) = mpsc::channel::<usize>();
+        let context = SendVideoContext(context);
+        let encoder_failed = std::sync::Arc::clone(&vulkan_transport_failed);
 
-            let encoder_thread = std::thread::Builder::new()
-                .name("vulkan-encode".to_owned())
-                .spawn(move || {
-                    let mut context = context.0;
-                    for (index, slot) in job_rx {
-                        if encoder_failed.load(Ordering::Acquire) {
+        let encoder_thread = std::thread::Builder::new()
+            .name("vulkan-encode".to_owned())
+            .spawn(move || {
+                let mut context = context.0;
+                for (index, slot) in job_rx {
+                    if encoder_failed.load(Ordering::Acquire) {
+                        break;
+                    }
+                    if vulkan_av1 {
+                        // The AV1 session is synchronous; reuse its prediction
+                        // state across every source image in output order.
+                        let data = context.encode_slot(slot, index % keyframe_interval == 0);
+                        let failed = data.is_none();
+                        if result_tx.send((index, data)).is_err() {
                             break;
                         }
-                        if vulkan_av1 {
-                            // The AV1 session is synchronous; reuse its prediction
-                            // state across every source image in output order.
-                            let data = context.encode_slot(slot, index % keyframe_interval == 0);
-                            let failed = data.is_none();
-                            if result_tx.send((index, data)).is_err() {
-                                break;
-                            }
-                            free_tx.send(slot).ok();
-                            if failed {
-                                break;
-                            }
-                            continue;
+                        free_tx.send(slot).ok();
+                        if failed {
+                            break;
                         }
-                        while context.encoded_in_flight() >= 4 {
-                            if let Some((frame_index, data, source_slot)) =
-                                context.collect_encoded()
-                            {
-                                result_tx.send((frame_index, Some(data))).ok();
-                                free_tx.send(source_slot).ok();
-                            } else {
-                                break;
-                            }
-                        }
-                        let force_keyframe = index % keyframe_interval == 0;
-                        if context
-                            .submit_encode_slot(slot, index, force_keyframe)
-                            .is_none()
-                        {
-                            result_tx.send((index, None)).ok();
-                            free_tx.send(slot).ok();
+                        continue;
+                    }
+                    while context.encoded_in_flight() >= 4 {
+                        if let Some((frame_index, data, source_slot)) = context.collect_encoded() {
+                            result_tx.send((frame_index, Some(data))).ok();
+                            free_tx.send(source_slot).ok();
+                        } else {
+                            break;
                         }
                     }
-                    while let Some((frame_index, data, source_slot)) = context.collect_encoded()
+                    let force_keyframe = index % keyframe_interval == 0;
+                    if context
+                        .submit_encode_slot(slot, index, force_keyframe)
+                        .is_none()
                     {
-                        result_tx.send((frame_index, Some(data))).ok();
-                        free_tx.send(source_slot).ok();
+                        result_tx.send((index, None)).ok();
+                        free_tx.send(slot).ok();
                     }
-                })
-                .context("failed to spawn Vulkan encoder thread")?;
-            let mut stdin = ffmpeg_stdin.take().unwrap();
-            let writer_failed = std::sync::Arc::clone(&vulkan_transport_failed);
+                }
+                while let Some((frame_index, data, source_slot)) = context.collect_encoded() {
+                    result_tx.send((frame_index, Some(data))).ok();
+                    free_tx.send(source_slot).ok();
+                }
+            })
+            .context("failed to spawn Vulkan encoder thread")?;
+        let mut stdin = ffmpeg_stdin.take().unwrap();
+        let writer_failed = std::sync::Arc::clone(&vulkan_transport_failed);
 
-            let writer = std::thread::Builder::new()
-                .name("ffmpeg-writer".to_owned())
-                .spawn(move || -> std::io::Result<u64> {
-                    let result = (|| {
-                        let mut busy: u64 = 0;
-                        let mut next = 0u64;
-                        if vulkan_av1 {
-                            stdin.write_all(&av1_ivf_header(vw, vh, fps, out_frames))?;
-                        }
-                        // The encoder thread submits and collects sequentially,
-                        // so bitstreams arrive in frame order.
-                        while let Ok((index, data)) = result_rx.recv() {
-                            let Some(data) = data else {
-                                return Err(std::io::Error::new(
-                                    std::io::ErrorKind::Other,
-                                    "Vulkan encoder produced no bitstream",
-                                ));
-                            };
-                            if index != next {
-                                return Err(std::io::Error::new(
-                                    std::io::ErrorKind::InvalidData,
-                                    format!("out-of-order Vulkan frame {index}, expected {next}"),
-                                ));
-                            }
-                            let t = Instant::now();
-                            if vulkan_av1 {
-                                stdin.write_all(&(data.len() as u32).to_le_bytes())?;
-                                stdin.write_all(&next.to_le_bytes())?;
-                            }
-                            stdin.write_all(&data)?;
-                            busy += t.elapsed().as_nanos() as u64;
-                            next += 1;
-                        }
-                        if next != out_frames {
+        let writer = std::thread::Builder::new()
+            .name("ffmpeg-writer".to_owned())
+            .spawn(move || -> std::io::Result<u64> {
+                let result = (|| {
+                    let mut busy: u64 = 0;
+                    let mut next = 0u64;
+                    if vulkan_av1 {
+                        stdin.write_all(&av1_ivf_header(vw, vh, fps, out_frames))?;
+                    }
+                    // The encoder thread submits and collects sequentially,
+                    // so bitstreams arrive in frame order.
+                    while let Ok((index, data)) = result_rx.recv() {
+                        let Some(data) = data else {
+                            return Err(std::io::Error::other(
+                                "Vulkan encoder produced no bitstream",
+                            ));
+                        };
+                        if index != next {
                             return Err(std::io::Error::new(
-                                std::io::ErrorKind::UnexpectedEof,
-                                format!("Vulkan encoder produced {next}/{out_frames} frames"),
+                                std::io::ErrorKind::InvalidData,
+                                format!("out-of-order Vulkan frame {index}, expected {next}"),
                             ));
                         }
                         let t = Instant::now();
-                        stdin.flush()?;
+                        if vulkan_av1 {
+                            stdin.write_all(&(data.len() as u32).to_le_bytes())?;
+                            stdin.write_all(&next.to_le_bytes())?;
+                        }
+                        stdin.write_all(&data)?;
                         busy += t.elapsed().as_nanos() as u64;
-                        Ok(busy)
-                    })();
-                    if result.is_err() {
-                        writer_failed.store(true, Ordering::Release);
+                        next += 1;
                     }
-                    result
-                })
-                .context("failed to spawn ffmpeg writer thread")?;
-            (
-                Some(VulkanPipe {
-                    job_tx,
-                    nv12_raw,
-                    copy_signals,
-                    free: (0..slot_count).collect(),
-                    free_rx,
-                }),
-                None,
-                writer,
-                Some(encoder_thread),
-                None,
-                None,
-            )
-        } else if let Some(readback) = ffmpeg_nv12.take() {
-            let ptrs = readback.writer_ptrs();
-            let frame_bytes = readback.frame_size();
-            let slot_count = readback.slot_count();
-            let mut nv12_pipeline = FramePipeline::new(frame_bytes);
+                    if next != out_frames {
+                        return Err(std::io::Error::new(
+                            std::io::ErrorKind::UnexpectedEof,
+                            format!("Vulkan encoder produced {next}/{out_frames} frames"),
+                        ));
+                    }
+                    let t = Instant::now();
+                    stdin.flush()?;
+                    busy += t.elapsed().as_nanos() as u64;
+                    Ok(busy)
+                })();
+                if result.is_err() {
+                    writer_failed.store(true, Ordering::Release);
+                }
+                result
+            })
+            .context("failed to spawn ffmpeg writer thread")?;
+        (
+            Some(VulkanPipe {
+                job_tx,
+                nv12_raw,
+                copy_signals,
+                free: (0..slot_count).collect(),
+                free_rx,
+            }),
+            None,
+            writer,
+            Some(encoder_thread),
+            None,
+        )
+    } else if let Some(readback) = ffmpeg_nv12.take() {
+        let ptrs = readback.writer_ptrs();
+        let frame_bytes = readback.frame_size();
+        let slot_count = readback.slot_count();
+        let stats = std::sync::Arc::new(Nv12Stats::default());
+        let writer_stats = std::sync::Arc::clone(&stats);
+        let (ready_tx, ready_rx) = mpsc::channel::<(u64, usize)>();
+        let (free_tx, free_rx) = mpsc::channel::<usize>();
+        let mut stdin = ffmpeg_stdin.take().unwrap();
 
-            nv12_pipeline.finish_init();
+        // The writer reads each completed staging mapping in place (no
+        // intermediate host pool) and returns the readback slot as soon
+        // as its `write_all` finishes, so the render thread never copies
+        // a frame and only blocks when all readback slots are in use.
+        let writer = std::thread::Builder::new()
+            .name("nv12-writer".to_owned())
+            .spawn(move || -> std::io::Result<u64> {
+                let result: std::io::Result<u64> = (|| -> std::io::Result<u64> {
+                    let mut busy_ns = 0u64;
+                    let mut next = 0u64;
+                    while let Ok((index, slot)) = ready_rx.recv() {
+                        if index != next {
+                            return Err(std::io::Error::new(
+                                std::io::ErrorKind::InvalidData,
+                                format!("out-of-order NV12 frame {index}, expected {next}"),
+                            ));
+                        }
+                        let src = unsafe {
+                            std::slice::from_raw_parts(ptrs[slot] as *const u8, frame_bytes)
+                        };
+                        busy_ns += writer_stats.write.record_write(&mut stdin, src)?;
+                        writer_stats.outstanding.fetch_sub(1, Ordering::Relaxed);
+                        next += 1;
+                        free_tx.send(slot).ok();
+                    }
+                    if next != out_frames {
+                        return Err(std::io::Error::new(
+                            std::io::ErrorKind::UnexpectedEof,
+                            format!("NV12 writer received {next}/{out_frames} frames"),
+                        ));
+                    }
+                    let start = Instant::now();
+                    stdin.flush()?;
+                    busy_ns += start.elapsed().as_nanos() as u64;
+                    Ok(busy_ns)
+                })();
+                if let Err(error) = &result {
+                    if let Ok(mut slot) = writer_stats.error.lock() {
+                        *slot = Some(error.to_string());
+                    }
+                }
+                result
+            })
+            .context("failed to spawn ffmpeg writer thread")?;
+        (
+            None,
+            None,
+            writer,
+            None,
+            Some(Nv12Pipe {
+                readback,
+                free: (0..slot_count).collect(),
+                free_rx,
+                in_flight: [None, None],
+                ready_tx: Some(ready_tx),
+                stats,
+            }),
+        )
+    } else {
+        let pipeline = std::sync::Arc::new(FramePipeline::new(frame_size));
+        let mut stdin = ffmpeg_stdin.take().unwrap();
+        let shared = std::sync::Arc::clone(&pipeline);
 
-            let nv12_pipeline = std::sync::Arc::new(nv12_pipeline);
-            let mut stdin = ffmpeg_stdin.take().unwrap();
-            let shared = std::sync::Arc::clone(&nv12_pipeline);
+        let writer = std::thread::Builder::new()
+            .name("ffmpeg-writer".to_owned())
+            .spawn(move || shared.write_to(&mut stdin))
+            .context("failed to spawn ffmpeg writer thread")?;
+        (None, Some(pipeline), writer, None, None)
+    };
 
-            let writer = std::thread::Builder::new()
-                .name("ffmpeg-writer".to_owned())
-                .spawn(move || shared.write_to(&mut stdin))
-                .context("failed to spawn ffmpeg writer thread")?;
-            (
-                None,
-                None,
-                writer,
-                None,
-                Some(Nv12Pipe {
-                    readback,
-                    free: (0..slot_count).collect(),
-                    ptrs,
-                    frame_bytes,
-                    pending: std::array::from_fn(|_| None),
-                    current_read: None,
-                }),
-                Some(nv12_pipeline),
-            )
-        } else {
-            let mut pipeline = FramePipeline::new(frame_size);
-
-            pipeline.finish_init();
-
-            let pipeline = std::sync::Arc::new(pipeline);
-            let mut stdin = ffmpeg_stdin.take().unwrap();
-            let shared = std::sync::Arc::clone(&pipeline);
-
-            let writer = std::thread::Builder::new()
-                .name("ffmpeg-writer".to_owned())
-                .spawn(move || shared.write_to(&mut stdin))
-                .context("failed to spawn ffmpeg writer thread")?;
-            (None, Some(pipeline), writer, None, None, None)
-        };
-
-    fn submit_frame(pipeline: &FramePipeline, target: &RenderTarget, frame_size: usize, ) -> Result<(f64, f64)> {
+    fn submit_frame(
+        pipeline: &FramePipeline,
+        target: &RenderTarget,
+        frame_size: usize,
+    ) -> Result<(f64, f64)> {
         let acquire_start = Instant::now();
         let buf = pipeline.acquire_buf()?;
         let pool_wait = acquire_start.elapsed().as_secs_f64();
@@ -2246,8 +2402,6 @@ pub async fn main() -> Result<()> {
         pipeline.push_job(buf);
         Ok((dma_wait, pool_wait))
     }
-
-    let total_frames = frames;
 
     let frames10 = (out_frames / 10).max(1);
     let mut next_mark = frames10;
@@ -2270,7 +2424,7 @@ pub async fn main() -> Result<()> {
 
     // log
     let mut dma_wait_time: f64 = 0.0;
-    let mut output_index:u64 = 0;
+    let mut output_index: u64 = 0;
     let mut pool_wait_time: f64 = 0.0;
     let mut slot_wait_time: f64 = 0.0;
     let mut fence_wait_time: f64 = 0.0;
@@ -2278,41 +2432,37 @@ pub async fn main() -> Result<()> {
     let mut scene_render_time: f64 = 0.0;
     let mut yuv_convert_time: f64 = 0.0;
     let mut nv12_submit_time: f64 = 0.0;
-    let mut copy_time: f64 = 0.0;
     let gl = unsafe { get_internal_gl() };
     let spawn_s = mark!("ffmpeg spawn + threads");
     let loop_start_time = Instant::now();
 
-    for frame in 0..total_frames {
+    for frame in 0..frame_count {
         let current_frame_time = frame as f64 * frame_duration;
-        *my_time.borrow_mut() = current_frame_time;
+        my_time.set(current_frame_time);
         let keep = frame >= skip;
-        let mut nv12_frame_slot = None;
-        let mut vulkan_frame_slot = None;
+        let mut offscreen_slot = None;
+        let mut nv12_read_slot = None;
 
         if keep {
-            let mst_index = if let Some(pipe) = &mut nv12_pipe {
+            // NV12 readback and offscreen Vulkan H.264 both render into the
+            // double-buffered MSAA/YUV targets, so the command-ring acquire
+            // (and its fence wait) lives in one place for both.
+            if nv12_pipe.is_some() || (vulkan_h264_offscreen && vulkan_pipe.is_some()) {
                 let context = miniquad_context().vulkan_context().unwrap();
                 let wait_start = Instant::now();
                 let frame_slot = context.begin_offscreen_frame();
                 fence_wait_time += wait_start.elapsed().as_secs_f64();
 
-                pool_wait_time +=
-                    finish_nv12_pending(pipe, nv12_pipeline.as_ref().unwrap(), frame_slot, &mut copy_time)?;
-                let read_slot = pipe.free.pop_front().unwrap();
-                pipe.current_read = Some(read_slot);
-                nv12_frame_slot = Some(frame_slot);
-                frame_slot
-            } else if vulkan_h264_offscreen && vulkan_pipe.is_some() {
-                let context = miniquad_context().vulkan_context().unwrap();
-                let wait_start = Instant::now();
-                let frame_slot = context.begin_offscreen_frame();
-                fence_wait_time += wait_start.elapsed().as_secs_f64();
-                vulkan_frame_slot = Some(frame_slot);
-                frame_slot
-            } else {
-                0
-            };
+                if let Some(pipe) = &mut nv12_pipe {
+                    // The fence wait above covers the previous use of this
+                    // command slot, so its NV12 staging copy is complete and
+                    // can go straight to the writer thread without a CPU copy.
+                    pipe.release_finished(frame_slot)?;
+                    nv12_read_slot = Some(pipe.acquire_slot()?);
+                }
+                offscreen_slot = Some(frame_slot);
+            }
+            let mst_index = offscreen_slot.unwrap_or(0);
             mst_slot.set(mst_index);
             let input = msts[mst_index].input();
             gl.quad_gl.render_pass(Some(input.render_pass));
@@ -2329,9 +2479,6 @@ pub async fn main() -> Result<()> {
         let render_start = Instant::now();
         main.render(&mut painter)?;
         scene_render_time += render_start.elapsed().as_secs_f64();
-        if current_frame_time <= LoadingScene::TOTAL_TIME as f64 && !params.config.disable_loading {
-            draw_rectangle(0., 0., 0., 0., Color::default());
-        }
 
         let done = ffmpeg_frames.load(Ordering::Relaxed).min(out_frames);
         if done >= next_mark {
@@ -2340,15 +2487,14 @@ pub async fn main() -> Result<()> {
             next_mark = done + frames10;
         }
 
-        if let Some(pipe) = &mut nv12_pipe {
-            let frame_slot = nv12_frame_slot.unwrap();
-            let read_slot = pipe.current_read.take().unwrap();
-            {
+        if let Some(frame_slot) = offscreen_slot {
+            let yuv = &yuvs[frame_slot];
+            let convert_start = Instant::now();
+            yuv.convert(&msts[frame_slot].output());
+            yuv_convert_time += convert_start.elapsed().as_secs_f64();
+            if let Some(pipe) = &mut nv12_pipe {
+                let read_slot = nv12_read_slot.take().unwrap();
                 let context = miniquad_context().vulkan_context().unwrap();
-                let yuv = &yuvs[frame_slot];
-                let convert_start = Instant::now();
-                yuv.convert(&msts[frame_slot].output());
-                yuv_convert_time += convert_start.elapsed().as_secs_f64();
                 let submit_start = Instant::now();
                 context.record_yuv_copy_to_staging(
                     yuv.y_index,
@@ -2359,25 +2505,19 @@ pub async fn main() -> Result<()> {
                 );
                 context.finish_offscreen_frame();
                 nv12_submit_time += submit_start.elapsed().as_secs_f64();
-            }
-            pipe.pending[frame_slot] = Some((output_index, read_slot));
-            output_index += 1;
-        } else if let Some(pipe) = &mut vulkan_pipe {
-            if vulkan_transport_failed.load(Ordering::Acquire) {
-                bail!("Vulkan encoder or ffmpeg video transport failed");
-            }
-            let wait_start = Instant::now();
-            let slot = pipe
-                .free
-                .pop_front()
-                .or_else(|| pipe.free_rx.recv().ok())
-                .context("Vulkan encoder stopped before returning a source image")?;
-            slot_wait_time += wait_start.elapsed().as_secs_f64();
-            if let Some(frame_slot) = vulkan_frame_slot {
-                let yuv = &yuvs[frame_slot];
-                let convert_start = Instant::now();
-                yuv.convert(&msts[frame_slot].output());
-                yuv_convert_time += convert_start.elapsed().as_secs_f64();
+                pipe.in_flight[frame_slot] = Some((output_index, read_slot));
+                output_index += 1;
+            } else if let Some(pipe) = &mut vulkan_pipe {
+                if vulkan_transport_failed.load(Ordering::Acquire) {
+                    bail!("Vulkan encoder or ffmpeg video transport failed");
+                }
+                let wait_start = Instant::now();
+                let slot = pipe
+                    .free
+                    .pop_front()
+                    .or_else(|| pipe.free_rx.recv().ok())
+                    .context("Vulkan encoder stopped before returning a source image")?;
+                slot_wait_time += wait_start.elapsed().as_secs_f64();
                 let signal = pipe.copy_signals[slot];
                 let submit_start = Instant::now();
                 {
@@ -2395,16 +2535,26 @@ pub async fn main() -> Result<()> {
                 nv12_submit_time += submit_start.elapsed().as_secs_f64();
                 pipe.job_tx.send((output_index, slot)).ok();
                 output_index += 1;
-            } else if let Some(yuv) = yuvs.first() {
+            }
+        } else if let Some(pipe) = &mut vulkan_pipe {
+            // Vulkan AV1 encodes straight from the YUV textures without the
+            // offscreen command ring.
+            if vulkan_transport_failed.load(Ordering::Acquire) {
+                bail!("Vulkan encoder or ffmpeg video transport failed");
+            }
+            let wait_start = Instant::now();
+            let slot = pipe
+                .free
+                .pop_front()
+                .or_else(|| pipe.free_rx.recv().ok())
+                .context("Vulkan encoder stopped before returning a source image")?;
+            slot_wait_time += wait_start.elapsed().as_secs_f64();
+            if let Some(yuv) = yuvs.first() {
+                let convert_start = Instant::now();
                 yuv.convert(&msts[0].output());
-                {
-                    let context = miniquad_context().vulkan_context().unwrap();
-                    context.copy_nv12_from_textures(
-                        yuv.y_index,
-                        yuv.uv_index,
-                        pipe.nv12_raw[slot],
-                    );
-                }
+                yuv_convert_time += convert_start.elapsed().as_secs_f64();
+                let context = miniquad_context().vulkan_context().unwrap();
+                context.copy_nv12_from_textures(yuv.y_index, yuv.uv_index, pipe.nv12_raw[slot]);
                 pipe.job_tx.send((output_index, slot)).ok();
                 output_index += 1;
             }
@@ -2419,7 +2569,7 @@ pub async fn main() -> Result<()> {
 
     let loop_wall = loop_start_time.elapsed().as_secs_f64().max(1e-9);
     mark!("render loop");
-    let backlog_at_end = output_index.saturating_sub(ffmpeg_frames.load(Ordering::Relaxed) as u64);
+    let backlog_at_end = output_index.saturating_sub(ffmpeg_frames.load(Ordering::Relaxed));
     drop(vulkan_pipe);
     if let Some(thread) = encoder_thread {
         thread.join().ok();
@@ -2431,15 +2581,24 @@ pub async fn main() -> Result<()> {
         pipeline.push_stop();
     }
     if let Some(pipe) = &mut nv12_pipe {
-        let context = miniquad_context().vulkan_context().unwrap();
-        context.wait_offscreen_idle();
-
-        if let Some(pipeline) = &nv12_pipeline {
-            for slot in 0..pipe.pending.len() {
-                finish_nv12_pending(pipe, pipeline, slot, &mut copy_time)?;
-            }
-            pipeline.push_stop();
+        // Drain the last two command-ring frames in output order.  Dropping
+        // `ready_tx` is the writer's stop signal; it finishes the queued
+        // slots, checks the frame count, flushes stdin and exits before
+        // `writer.join()` below.
+        let mut tail: Vec<(u64, usize)> = pipe
+            .in_flight
+            .iter_mut()
+            .filter_map(|entry| entry.take())
+            .collect();
+        tail.sort_unstable_by_key(|(index, _)| *index);
+        let tx = pipe
+            .ready_tx
+            .as_ref()
+            .context("NV12 writer already stopped")?;
+        for (index, read_slot) in tail {
+            pipe.stats.hand_off(tx, index, read_slot)?;
         }
+        drop(pipe.ready_tx.take());
     }
     let writer_busy = match writer.join() {
         Ok(Ok(busy)) => busy as f64 / 1e9,
@@ -2447,107 +2606,88 @@ pub async fn main() -> Result<()> {
         Err(_) => bail!("ffmpeg writer thread panicked"),
     };
     let video_status = proc.wait()?;
+    if let Some(pipe) = &nv12_pipe {
+        slot_wait_time += pipe.stats.slot_wait_ns.load(Ordering::Relaxed) as f64 / 1e9;
+    }
     mark!("drain + finalize");
+    let _ = phase;
     let video_stderr = video_stderr.join().unwrap_or_default();
-    if !video_stderr.trim().is_empty() { warn!("[ffmpeg:video]\n{}", video_stderr.trim()); }
-    if !video_status.success() { bail!("ffmpeg muxing failed ({video_status})"); }
+    if !video_stderr.trim().is_empty() {
+        warn!("[ffmpeg:video]\n{}", video_stderr.trim());
+    }
+    if !video_status.success() {
+        bail!("ffmpeg muxing failed ({video_status})");
+    }
     let elapsed = render_start_time.elapsed();
     let wall = elapsed.as_secs_f64().max(1e-9);
-    info!("Render Time: {:.2?}", elapsed);
-    info!(
-        "Writer thread blocked on video transport+ffmpeg: {:.2}s ({:.1}%)",
-        writer_busy,
-        writer_busy / wall * 100.
-    );
-    info!(
-        "Render thread waits: readback DMA wait {:.2}s ({:.1}%) | frame pool exhausted {:.2}s ({:.1}%) | vulkan-encoder slot wait {:.2}s ({:.1}%) | offscreen fence wait {:.2}s ({:.1}%)",
-        dma_wait_time, dma_wait_time / wall * 100.,
-        pool_wait_time, pool_wait_time / wall * 100.,
-        slot_wait_time, slot_wait_time / wall * 100.,
-        fence_wait_time, fence_wait_time / wall * 100.
-    );
     let swap_wait_s = miniquad_context()
         .vulkan_context()
         .map(|c| c.frame_wait_ns as f64 / 1e9)
         .unwrap_or(0.0);
-    if swap_wait_s > 0.0 {
-        info!(
-            "Swapchain frame fence wait: {:.2}s ({:.1}% of scene render) -> CPU-side scene recording {:.2}s",
-            swap_wait_s,
-            swap_wait_s / scene_render_time.max(1e-9) * 100.,
-            (scene_render_time - swap_wait_s).max(0.),
-        );
-    }
-    if let Some(pipeline) = &nv12_pipeline {
-        let frame_bytes = pipeline.pool.first().map(|b| b.len()).unwrap_or(0);
-        let blocks = pipeline.acquire_blocks.load(Ordering::Relaxed);
-        let acquire_ns = pipeline.acquire_wait_ns.load(Ordering::Relaxed);
-        let acquire_max_ns = pipeline.acquire_max_ns.load(Ordering::Relaxed);
-        let queue_max = pipeline.queue_max.load(Ordering::Relaxed);
-        let writes = pipeline.write_count.load(Ordering::Relaxed).max(1);
-        let write_ns = pipeline.write_ns.load(Ordering::Relaxed);
-        let write_max_ns = pipeline.write_max_ns.load(Ordering::Relaxed);
-        info!(
-            "NV12 handoff: pool {} x {:.1} MiB | render thread blocked on a free buffer {}x, {:.2}s (max {:.1}ms) | writer queue max {} frames | staging->pool copy {:.2}s ({:.0} fps) | writer {} writes, {:.2}s inside write_all (max {:.1}ms, {:.0} MiB/s) | backlog when loop ended {} frames",
-            pipeline.pool.len(),
-            frame_bytes as f64 / (1 << 20) as f64,
-            blocks,
-            acquire_ns as f64 / 1e9,
-            acquire_max_ns as f64 / 1e6,
-            queue_max,
-            copy_time,
-            out_frames as f64 / copy_time.max(1e-9),
-            writes,
-            write_ns as f64 / 1e9,
-            write_max_ns as f64 / 1e6,
-            (writes as f64 * frame_bytes as f64) / (write_ns as f64 / 1e9).max(1e-9) / (1 << 20) as f64,
-            backlog_at_end,
-        );
-    }
-    info!(
-        "prpr stage times: update {:.2}s ({:.0} fps) | scene render {:.2}s ({:.0} fps) | YUV convert {:.2}s ({:.0} fps) | NV12 copy/submit {:.2}s ({:.0} fps)",
-        update_time,
-        out_frames as f64 / update_time.max(1e-9),
-        scene_render_time,
-        out_frames as f64 / scene_render_time.max(1e-9),
-        yuv_convert_time,
-        out_frames as f64 / yuv_convert_time.max(1e-9),
-        nv12_submit_time,
-        out_frames as f64 / nv12_submit_time.max(1e-9)
-    );
+    let handoff = if let Some(pipe) = &nv12_pipe {
+        let stats = &pipe.stats;
+        handoff_summary(&Handoff {
+            label: "NV12",
+            slots: pipe.readback.slot_count(),
+            frame_bytes: pipe.readback.frame_size(),
+            blocked: stats.slot_blocks.load(Ordering::Relaxed),
+            wait_ns: stats.slot_wait_ns.load(Ordering::Relaxed),
+            wait_max_ns: stats.slot_wait_max_ns.load(Ordering::Relaxed),
+            queue_max: stats.queue_max.load(Ordering::Relaxed),
+            write: &stats.write,
+        })
+    } else if let Some(pipeline) = &pipeline {
+        handoff_summary(&Handoff {
+            label: "RGBA pool",
+            slots: pipeline.pool.len(),
+            frame_bytes: pipeline.pool.first().map(|b| b.len()).unwrap_or(0),
+            blocked: pipeline.acquire_blocks.load(Ordering::Relaxed),
+            wait_ns: pipeline.acquire_wait_ns.load(Ordering::Relaxed),
+            wait_max_ns: pipeline.acquire_max_ns.load(Ordering::Relaxed),
+            queue_max: pipeline.queue_max.load(Ordering::Relaxed),
+            write: &pipeline.write,
+        })
+    } else {
+        "none".to_owned()
+    };
     let written = ffmpeg_frames.load(Ordering::Relaxed);
     if written > 0 {
         show(written.min(out_frames), "Final frame", &mut step_time);
     }
-    let busy = (loop_wall - dma_wait_time - pool_wait_time - slot_wait_time - fence_wait_time)
-        .max(1e-9);
-    info!(
-        "Render loop Time: {:.2}s | prpr avg fps: {:.0}  (busy {:.2}s of {:.2}s, i.e. render side is idle {:.1}%)",
-        loop_wall,
-        out_frames as f64 / busy,
-        busy,
-        loop_wall,
-        (1.0 - busy / loop_wall) * 100.0
-    );
+    let busy =
+        (loop_wall - dma_wait_time - pool_wait_time - slot_wait_time - fence_wait_time).max(1e-9);
     let excluded_setup = mixing_s + audio_s + probe_s + spawn_s;
     let video_wall = (wall - excluded_setup).max(1e-9);
-    if written > 0 {
-        info!(
-            "Video Pipeline Avg FPS: {:.0} ({} frames / {:.2}s of video pipeline; {:.2}s setup excluded: audio {:.2}s, encoder probe {:.2}s, ffmpeg spawn {:.2}s)",
-            written as f64 / video_wall,
-            written,
-            video_wall,
-            excluded_setup,
-            mixing_s + audio_s,
-            probe_s,
-            spawn_s,
-        );
+    let video_fps = if written > 0 {
+        format!("{:.0}", written as f64 / video_wall)
     } else {
-        info!("Video Pipeline Avg FPS: n/a (ffmpeg reported no progress)");
-    }
+        "n/a".to_owned()
+    };
     let total_wall = process_start.elapsed().as_secs_f64().max(1e-9);
     info!(
-        "End-to-End Time: {:.2}s",
+        "Render stats: time {:.2?} | loop {:.2}s {:.0} fps (idle {:.1}%) | video {} fps, {} frames, setup {:.2}s (audio {:.2}s, probe {:.2}s, spawn {:.2}s) | stages update {:.2}s, scene {:.2}s, yuv {:.2}s, submit {:.2}s | waits dma {:.2}s, pool {:.2}s, slot {:.2}s, fence {:.2}s, swap {:.2}s | writer {:.1}% | {} | backlog {} | e2e {:.2}s",
+        elapsed,
+        loop_wall,
+        out_frames as f64 / busy,
+        (1.0 - busy / loop_wall) * 100.0,
+        video_fps,
+        written,
+        excluded_setup,
+        mixing_s + audio_s,
+        probe_s,
+        spawn_s,
+        update_time,
+        scene_render_time,
+        yuv_convert_time,
+        nv12_submit_time,
+        dma_wait_time,
+        pool_wait_time,
+        slot_wait_time,
+        fence_wait_time,
+        swap_wait_s,
+        writer_busy / wall * 100.,
+        handoff,
+        backlog_at_end,
         total_wall,
     );
 

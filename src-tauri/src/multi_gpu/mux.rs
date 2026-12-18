@@ -15,7 +15,6 @@ pub(super) struct MuxConfig {
     pub ffmpeg: String,
     pub output: PathBuf,
     pub audio: PathBuf,
-    pub audio_args: String,
     pub params: RenderParams,
     pub total: u64,
     pub directory: PathBuf,
@@ -103,9 +102,9 @@ impl MuxStream {
             .arg(config.params.config.fps.to_string())
             .args(["-i", "pipe:0", "-i"])
             .arg(&config.audio)
-            .args(config.audio_args.split_whitespace())
             .args([
-                "-c:v", "copy", "-tag:v", "avc3", "-map", "0:v:0", "-map", "1:a:0", "-t",
+                "-c:a", "copy", "-c:v", "copy", "-tag:v", "avc3", "-map", "0:v:0", "-map",
+                "1:a:0", "-t",
             ])
             .arg(format!(
                 "{:.9}",
