@@ -95,7 +95,7 @@ pub async fn run() -> Result<()> {
     let _guard = rt.enter();
 
     if std::env::args().len() > 1 {
-        match std::env::args().skip(1).next().as_deref() {
+        match std::env::args().nth(1).as_deref() {
             Some("render") => {
                 run_wrapped(render::main()).await;
             }
@@ -150,9 +150,8 @@ pub async fn run() -> Result<()> {
             open_app_folder,
             list_chart_files,
         ])
-        .on_window_event(|_, event| match event {
-            //WindowEvent::CloseRequested { api, .. } => {
-            WindowEvent::CloseRequested { .. } => {
+        .on_window_event(|_, event| {
+            if let WindowEvent::CloseRequested { .. } = event {
                 /*event
                 .window()
                 .app_handle()
@@ -164,7 +163,6 @@ pub async fn run() -> Result<()> {
                 //event.window().hide().unwrap();
                 //api.prevent_close();
             }
-            _ => {}
         })
         .build(tauri::generate_context!())
         .expect("error while running tauri application");
@@ -182,6 +180,7 @@ pub async fn run() -> Result<()> {
         .read(true)
         .write(true)
         .create(true)
+        .truncate(false)
         .open(cache_dir.join("app.lock"))
         .await?;
     if lock_file.try_lock_exclusive().is_ok() {

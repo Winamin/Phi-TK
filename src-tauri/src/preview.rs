@@ -60,7 +60,11 @@ pub async fn main() -> Result<()> {
     let fs = fs::fs_from_file(&params.path)?;
     let info = params.info;
     let mut config = params.config.to_config();
-    config.mods = config.autoplay.unwrap_or(false).then(|| config.mods | Mods::AUTOPLAY).unwrap_or_else(|| config.mods & !Mods::AUTOPLAY);
+    config.mods = if config.autoplay.unwrap_or(false) {
+        config.mods | Mods::AUTOPLAY
+    } else {
+        config.mods & !Mods::AUTOPLAY
+    };
 
     let font = FontArc::try_from_vec(load_file("font.ttf").await?)?;
     let mut painter = TextPainter::new(font);
@@ -158,7 +162,7 @@ pub async fn main() -> Result<()> {
             eprintln!("cpu_fps={:.1} | frame_fps={:.1} | update_us={:.1} | render_us={:.1}", count / frame_sum, 1.0 / frame, update * 1e6, render * 1e6);
             report_time = now;
         }
-        if duration.map_or(false, |it| elapsed >= warmup + it) {
+        if duration.is_some_and(|it| elapsed >= warmup + it) {
             break;
         }
     }

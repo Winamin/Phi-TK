@@ -34,6 +34,9 @@ impl Nv12Readback {
         }
         let context = macroquad::window::miniquad_context().vulkan_context()?;
         let queue_family = context.queue_family_index;
+        // `graphics_queue` comes from miniquad's ash 0.37 while this crate
+        // links ash 0.38, so the source type cannot be named here.
+        #[allow(clippy::missing_transmute_annotations)]
         let graphics_queue =
             vk::Queue::from_raw(unsafe { std::mem::transmute(context.graphics_queue) });
         let raw_instance: u64 = unsafe { std::mem::transmute(context.instance.handle()) };
@@ -44,7 +47,7 @@ impl Nv12Readback {
             ash::Instance::load(entry.static_fn(), vk::Instance::from_raw(raw_instance))
         };
         let device = unsafe {
-            ash::Device::load(&instance.fp_v1_0(), vk::Device::from_raw(raw_device))
+            ash::Device::load(instance.fp_v1_0(), vk::Device::from_raw(raw_device))
         };
         let physical_device = vk::PhysicalDevice::from_raw(raw_physical);
         let memory_properties =
@@ -232,6 +235,7 @@ impl Nv12Readback {
         self.frame_size as usize
     }
 
+    #[allow(dead_code)]
     pub fn image_raw(&self, slot: usize) -> u64 {
         self.slots[slot].image.as_raw()
     }

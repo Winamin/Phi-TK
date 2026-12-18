@@ -187,14 +187,11 @@ impl RenderSchedule {
     ) -> Option<Range<u64>> {
         let count = self.devices.len();
         let mut donor: Option<(usize, u64)> = None;
-        for k in 0..count {
-            if k == index || self.devices[k].stopped {
+        for (k, device) in self.devices.iter().enumerate() {
+            if k == index || device.stopped {
                 continue;
             }
-            let len = self.devices[k]
-                .reserved
-                .as_ref()
-                .map_or(0, |r| r.end - r.start);
+            let len = device.reserved.as_ref().map_or(0, |r| r.end - r.start);
             if len > 0 && donor.map_or(true, |(_, best)| len > best) {
                 donor = Some((k, len));
             }
@@ -605,10 +602,10 @@ mod tests {
 
     #[test]
     fn rejects_missing_overlapping_and_empty_segments() {
-        for jobs in [vec![1..10], vec![0..5, 4..10], vec![0..0]] {
-            assert!(!valid_coverage(jobs, 10));
-        }
-        assert!(!valid_coverage([0..9], 10));
+        assert!(!valid_coverage(std::iter::once(1..10), 10));
+        assert!(!valid_coverage([0..5, 4..10], 10));
+        assert!(!valid_coverage(std::iter::once(0..0), 10));
+        assert!(!valid_coverage(std::iter::once(0..9), 10));
     }
 
     #[test]

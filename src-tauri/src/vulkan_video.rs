@@ -16,8 +16,8 @@ struct SourceImage {
 pub struct VideoContext {
     pub device: ash::Device,
     pub instance: ash::Instance,
-    pub fns: VideoFns,
-    pub encoder: VulkanVideoEncoder,
+    pub(crate) fns: VideoFns,
+    pub(crate) encoder: VulkanVideoEncoder,
     pub queue: vk::Queue,
     pub physical_device: vk::PhysicalDevice,
     pub command_pool: vk::CommandPool,
@@ -63,6 +63,9 @@ impl VideoContext {
         } else {
             vec![graphics_family, queue_family]
         };
+        // `video_queue` comes from miniquad's ash 0.37 while this crate links
+        // ash 0.38, so the source type cannot be named here.
+        #[allow(clippy::missing_transmute_annotations)]
         let queue = vk::Queue::from_raw(unsafe { std::mem::transmute(context.video_queue) });
         let raw_instance: u64 = unsafe { std::mem::transmute(context.instance.handle()) };
         let raw_device: u64 = unsafe { std::mem::transmute(context.device.handle()) };
@@ -71,7 +74,7 @@ impl VideoContext {
         let instance =
             unsafe { ash::Instance::load(entry.static_fn(), vk::Instance::from_raw(raw_instance)) };
         let device =
-            unsafe { ash::Device::load(&instance.fp_v1_0(), vk::Device::from_raw(raw_device)) };
+            unsafe { ash::Device::load(instance.fp_v1_0(), vk::Device::from_raw(raw_device)) };
         let fns = unsafe { VideoFns::load(&entry, &instance, &device)? };
         let mut encoder = unsafe {
             let create = match codec {
