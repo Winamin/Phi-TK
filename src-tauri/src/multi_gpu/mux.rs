@@ -97,13 +97,16 @@ impl MuxStream {
         } else {
             "mp4"
         };
+        let hevc = config.params.config.video_codec == "hevc";
+        let input_format = if hevc { "hevc" } else { "h264" };
+        let tag = if hevc { "hev1" } else { "avc3" };
         let mut child = cmd_hidden(&config.ffmpeg)
-            .args(["-v", "error", "-y", "-f", "h264", "-r"])
+            .args(["-v", "error", "-y", "-f", input_format, "-r"])
             .arg(config.params.config.fps.to_string())
             .args(["-i", "pipe:0", "-i"])
             .arg(&config.audio)
             .args([
-                "-c:a", "copy", "-c:v", "copy", "-tag:v", "avc3", "-map", "0:v:0", "-map",
+                "-c:a", "copy", "-c:v", "copy", "-tag:v", tag, "-map", "0:v:0", "-map",
                 "1:a:0", "-t",
             ])
             .arg(format!(
@@ -126,13 +129,14 @@ impl MuxStream {
         };
         let (jobs, rx) = mpsc::channel::<Segment>();
         let directory = config.directory.clone();
+        let codec = config.params.config.video_codec.clone();
         stream.writer = Some(
             std::thread::Builder::new()
                 .name("gpu-mux-writer".to_owned())
                 .spawn(move || -> Result<()> {
                     let mut input = BufWriter::with_capacity(1 << 20, input);
                     while let Ok(job) = rx.recv() {
-                        let file = File::open(segment_path(&directory, job))?;
+                        let file = File::open(segment_path(&directory, job, &codec))?;
                         let mut segment = BufReader::with_capacity(1 << 20, file);
                         std::io::copy(&mut segment, &mut input)?;
                     }

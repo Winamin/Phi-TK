@@ -1,9 +1,10 @@
 use super::{
-    protocol::{emit, segment_path, Event, Request, Segment, WorkerInit},
+    protocol::{codec_extension, emit, segment_path, Event, Request, Segment, WorkerInit},
     PROGRESS_INTERVAL,
 };
 use crate::{
     render::{encoder_qp, YuvTarget},
+    vulkan_encode::VulkanVideoCodec,
     vulkan_video::VideoContext,
 };
 use anyhow::{ensure, Context, Result};
@@ -95,9 +96,13 @@ impl RenderWorker {
             actual.name
         );
         let (w, h) = init.dimensions;
-        let mut context =
-            VideoContext::new(w, h, encoder_qp(&init.params.config, w, h), SOURCE_IMAGES)
-                .context("Vulkan H.264 encoder creation failed")?;
+        let qp = encoder_qp(&init.params.config, w, h);
+        let mut context = if init.params.config.video_codec == "hevc" {
+            VideoContext::new_hevc(w, h, qp, SOURCE_IMAGES)
+        } else {
+            VideoContext::new(w, h, qp, SOURCE_IMAGES)
+        }
+        .context("Vulkan encoder creation failed")?;
         {
             let vulkan = miniquad_context()
                 .vulkan_context()
@@ -181,9 +186,14 @@ impl RenderWorker {
         let fps = self.init.params.config.fps as f64;
         let (width, height) = self.init.dimensions;
         let scene = self.scene.as_mut().context("worker scene missing")?;
-        let mut output = self
-            .encoder
-            .segment(&segment_path(&self.init.directory, job), job.len())?;
+        let mut output = self.encoder.segment(
+            &segment_path(
+                &self.init.directory,
+                job,
+                &self.init.params.config.video_codec,
+            ),
+            job.len(),
+        )?;
 
         for frame in begin..end {
             let slot = profile.measure(Stage::Wait, || output.acquire())?;
@@ -325,13 +335,20 @@ fn probe_encoder(
     yuvs: &[YuvTarget],
     encoder: &mut VideoContext,
 ) -> Result<()> {
-    let probe = init
-        .directory
-        .join(format!("probe-{}.h264", std::process::id()));
+    let codec = if init.params.config.video_codec == "hevc" {
+        VulkanVideoCodec::H265
+    } else {
+        VulkanVideoCodec::H264
+    };
+    let probe = init.directory.join(format!(
+        "probe-{}.{}",
+        std::process::id(),
+        codec_extension(&init.params.config.video_codec)
+    ));
     let (width, height) = init.dimensions;
     let mut output = File::create(&probe)?;
     let mut free = vec![0usize, 1, 2];
-    for frame in 0..crate::vulkan_encode::H264_PROBE_FRAMES {
+    for frame in 0..crate::vulkan_encode::PROBE_FRAMES {
         if encoder.encoded_in_flight() >= 2 {
             let (_, data, slot) = encoder
                 .collect_encoded()
@@ -349,7 +366,7 @@ fn probe_encoder(
         unsafe { get_internal_gl() }
             .quad_gl
             .render_pass(Some(targets[frame_slot].input().render_pass));
-        let [r, g, b] = crate::vulkan_encode::h264_probe_color(frame);
+        let [r, g, b] = crate::vulkan_encode::probe_color(frame);
         clear_background(Color::from_rgba(r, g, b, 255));
         yuvs[frame_slot].convert(&targets[frame_slot].output());
         copy_to_source(
@@ -373,12 +390,13 @@ fn probe_encoder(
         context.wait_offscreen_idle();
     }
     drop(output);
-    crate::vulkan_encode::verify_h264_probe(
+    crate::vulkan_encode::verify_probe(
         &init.ffmpeg,
         &probe,
         init.params.config.fps,
         init.dimensions.0,
         init.dimensions.1,
+        codec,
     )
 }
 

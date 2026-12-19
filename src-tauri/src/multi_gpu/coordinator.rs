@@ -192,7 +192,13 @@ impl Coordinator {
             "invalid GPU segment duration"
         );
         ensure!(
-            std::fs::metadata(segment_path(self.prepared.directory.path(), job))?.len() > 0,
+            std::fs::metadata(segment_path(
+                self.prepared.directory.path(),
+                job,
+                &self.prepared.params.config.video_codec
+            ))?
+            .len()
+                > 0,
             "empty GPU segment"
         );
         let worker = self.prepared.workers[index]

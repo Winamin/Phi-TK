@@ -30,15 +30,16 @@ pub(crate) fn prepare(
     skip: u64,
     ffmpeg: &str,
 ) -> Result<Option<PreparedRender>> {
+    let codec = params.config.video_codec.as_str();
     if !params.config.hardware_accel
-        || params.config.video_codec != "h264"
+        || !matches!(codec, "h264" | "hevc")
         || !matches!(params.config.encoder.as_str(), "auto" | "vulkan")
         || std::env::var_os("PHITK_NULL_SINK").is_some()
     {
-        info!("Multi-GPU: requires built-in Vulkan H.264; using the configured single-GPU encoder");
+        info!("Multi-GPU: requires built-in Vulkan H.264/H.265; using the configured single-GPU encoder");
         return Ok(None);
     }
-    if dimensions.0 > H264_MAX_EXTENT || dimensions.1 > H264_MAX_EXTENT {
+    if codec == "h264" && (dimensions.0 > H264_MAX_EXTENT || dimensions.1 > H264_MAX_EXTENT) {
         return Ok(None);
     }
     ensure!(
@@ -49,16 +50,21 @@ pub(crate) fn prepare(
             && dimensions.1 % 2 == 0,
         "invalid multi-GPU dimensions/FPS"
     );
+    let codec_name = if codec == "hevc" { "H.265" } else { "H.264" };
     let devices = render_devices();
     info!(
         "Multi-GPU: {} Vulkan graphics adapters detected: {:?}",
         devices.len(),
         devices
     );
-    let mut encoders: Vec<_> = devices.iter().filter(|d| d.h264_encode).cloned().collect();
+    let mut encoders: Vec<_> = devices
+        .iter()
+        .filter(|d| if codec == "hevc" { d.hevc_encode } else { d.h264_encode })
+        .cloned()
+        .collect();
     if encoders.len() < 2 {
         info!(
-            "Multi-GPU: need at least two Vulkan adapters advertising H.264 encode, found {}; using single GPU",
+            "Multi-GPU: need at least two Vulkan adapters advertising {codec_name} encode, found {}; using single GPU",
             encoders.len()
         );
         return Ok(None);
@@ -99,8 +105,8 @@ pub(crate) fn prepare(
     // dashboard can describe a multi-GPU run without probing worker logs.
     let qp = crate::render::encoder_qp(&params.config, dimensions.0, dimensions.1);
     info!(
-        "Vulkan Video H.264: enabled (multi-GPU, {}x{}, qp={})",
-        dimensions.0, dimensions.1, qp
+        "Vulkan Video {}: enabled (multi-GPU, {}x{}, qp={})",
+        codec_name, dimensions.0, dimensions.1, qp
     );
     if params.config.bitrate_control.eq_ignore_ascii_case("CBR") {
         info!(

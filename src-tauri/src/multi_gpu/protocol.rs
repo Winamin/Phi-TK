@@ -69,6 +69,14 @@ pub(super) enum Event {
 pub(super) fn emit(event: Event) {
     crate::ipc::client::send(event);
 }
-pub(super) fn segment_path(directory: &Path, job: Segment) -> PathBuf {
-    directory.join(format!("{}-{}.h264", job.start, job.end))
+pub(super) fn codec_extension(codec: &str) -> &'static str {
+    if codec == "hevc" { "h265" } else { "h264" }
+}
+pub(super) fn segment_path(directory: &Path, job: Segment, codec: &str) -> PathBuf {
+    directory.join(format!(
+        "{}-{}.{}",
+        job.start,
+        job.end,
+        codec_extension(codec)
+    ))
 }
