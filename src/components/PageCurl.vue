@@ -1,39 +1,113 @@
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref, useId } from 'vue';
 
-const props = defineProps<{
-  page: HTMLElement;
-  index: number;
-  count: number;
-  duration: number;
-}>();
+const props = withDefaults(
+  defineProps<{
+    page: HTMLElement;
+    index: number;
+    count: number;
+    duration: number;
+    delay?: number;
+    direction?: 1 | -1;
+    startSpacing?: { x: number; y: number };
+    fastForward?: boolean;
+  }>(),
+  {
+    delay: 0,
+    direction: 1,
+    startSpacing: () => ({ x: 8, y: 8 }),
+    fastForward: false,
+  },
+);
+
 const emit = defineEmits<{ finish: [] }>();
+
+const root = ref<HTMLElement>();
 const viewport = ref<HTMLElement>();
 const back = ref<HTMLElement>();
-const shadow = ref<HTMLElement>();
+const creaseShadow = ref<HTMLElement>();
+const edgeShadow = ref<HTMLElement>();
 const strips = ref<HTMLElement[]>([]);
 const motionBlur = ref<SVGFEGaussianBlurElement>();
 const motionFilterId = 'page-curl-motion-' + useId();
+
 const SEGMENTS = 32;
+const BASE_STRIP_WIDTH = 16;
+const FAN_STEP = 8;
+const FAN_LAYERS = 3;
 const step = Math.PI / SEGMENTS;
-const angles = Array.from({ length: SEGMENTS }, (_, i) => {
-  const shade = (angle: number) => (0.42 * (1 - Math.abs(Math.cos(angle)))).toFixed(3);
+
+function clamp01(v: number): number {
+  return v < 0 ? 0 : v > 1 ? 1 : v;
+}
+
+/**
+ * Directional satin highlight + directional core shadow around the half cylinder.
+ * Both vanish at theta = 0 so there is zero color step where the flat front card enters,
+ * and settle to a subtle underside shadow at theta = pi to meet `.curl-back` seamlessly.
+ */
+function stripShading(angle: number) {
+  const entryRamp = clamp01(angle / (0.12 * Math.PI));
+  const spec =
+    0.16 *
+    Math.exp(-Math.pow((angle - 0.25 * Math.PI) / (0.15 * Math.PI), 2)) *
+    entryRamp;
+
+  const core =
+    0.34 *
+    Math.exp(-Math.pow((angle - 0.64 * Math.PI) / (0.27 * Math.PI), 2)) *
+    clamp01((angle - 0.08 * Math.PI) / (0.28 * Math.PI));
+  const underside = 0.08 * clamp01((angle - 0.55 * Math.PI) / (0.45 * Math.PI));
+  const dark = Math.min(0.42, Math.max(core, underside));
+
   return {
-    start: i * step,
-    degrees: ((i + 0.5) * step * 180) / Math.PI,
-    shadeStart: shade(i * step),
-    shadeEnd: shade((i + 1) * step),
+    light: spec.toFixed(3),
+    dark: dark.toFixed(3),
+  };
+}
+
+const angles = Array.from({ length: SEGMENTS }, (_, i) => {
+  const start = i * step;
+  const end = (i + 1) * step;
+  const s0 = stripShading(start);
+  const s1 = stripShading(end);
+  return {
+    start,
+    end,
+    lightStart: s0.light,
+    lightEnd: s1.light,
+    darkStart: s0.dark,
+    darkEnd: s1.dark,
   };
 });
+
+/**
+ * Asymmetric flick-and-settle curve: launches briskly like a thumb turn,
+ * then settles with a soft air-cushion deceleration.
+ * C1 smooth at both ends (derivative = 0 at t = 0 and t = 1).
+ */
+function easeTurn(t: number): { value: number; speed: number } {
+  const k = 1.35;
+  const omt = 1 - t;
+  const u = 1 - Math.pow(omt, k);
+  const value = u * u * (3 - 2 * u);
+  const du = omt > 0 ? k * Math.pow(omt, k - 1) : 0;
+  const speed = 6 * u * (1 - u) * du;
+  return { value, speed };
+}
 
 let frame = 0;
 let observer: ResizeObserver | undefined;
 let originalClip = '';
 let originalTransform = '';
 let originalFilter = '';
-let stopped = false;
+let originalVisibility = '';
+let finished = false;
+let cleaned = false;
 
 function cleanup() {
+  if (cleaned) return;
+  cleaned = true;
   cancelAnimationFrame(frame);
   observer?.disconnect();
   document.removeEventListener('visibilitychange', onVisibilityChange);
@@ -41,17 +115,22 @@ function cleanup() {
   page.style.clipPath = originalClip;
   page.style.transform = originalTransform;
   page.style.filter = originalFilter;
+  page.style.visibility = originalVisibility;
 }
 
-function finish() {
-  if (stopped) return;
-  stopped = true;
-  cleanup();
+function complete() {
+  if (finished) return;
+  finished = true;
+  cancelAnimationFrame(frame);
+  observer?.disconnect();
+  document.removeEventListener('visibilitychange', onVisibilityChange);
+  // Hold the exact final pose until ConfigView unmounts all sheets together
+  // so an early-finishing sheet in a staggered multi-page flip never snaps back.
   emit('finish');
 }
 
 function onVisibilityChange() {
-  if (document.hidden) finish();
+  if (document.hidden) complete();
 }
 
 onMounted(() => {
@@ -60,111 +139,260 @@ onMounted(() => {
   originalClip = page.style.clipPath;
   originalTransform = page.style.transform;
   originalFilter = page.style.filter;
-  if (!stage || !back.value || !shadow.value || !motionBlur.value) return finish();
+  originalVisibility = page.style.visibility;
+
+  if (!stage || !back.value || !creaseShadow.value || !edgeShadow.value || !motionBlur.value || !root.value) {
+    return complete();
+  }
+
   const width = stage.clientWidth;
   const height = stage.clientHeight;
-  if (!width || !height) return finish();
-  const initialOffset = Math.min(3, props.index) * 8;
-  const finalOffset = Math.min(3, props.count - props.index) * 8;
-  const baseFilter = getComputedStyle(page).filter;
+  if (!width || !height) return complete();
+
+  const computedPage = getComputedStyle(page);
+  const cornerRadius = Math.min(height / 2, parseFloat(computedPage.borderTopLeftRadius) || 28);
+  const baseFilter = computedPage.filter;
   const movingFilter = (baseFilter === 'none' ? '' : baseFilter + ' ') + 'url(#' + motionFilterId + ')';
-  const spreadDistance = (props.count - props.index - 1) * 16;
 
-  // Feed the whole live card rightwards into a fixed half cylinder. Negative z
-  // turns its leading edge behind the next card. The rear half paints below
-  // that card so the folded paper cannot cover the newly revealed settings.
+  const dir = props.direction;
+  const depthFront = Math.min(FAN_LAYERS, props.index);
+  const depthRear = Math.min(FAN_LAYERS, props.count - props.index);
+  const sx = props.startSpacing.x;
+  const sy = props.startSpacing.y;
+
+  // Forward starts from the current (possibly peeked) fan spacing and settles to resting spacing.
+  // Backward starts from the current (possibly peeked) rear fan spacing and lands at resting front spacing.
+  const frontX = depthFront * (dir > 0 ? sx : FAN_STEP);
+  const frontY = -depthFront * (dir > 0 ? sy : FAN_STEP);
+  const rearX = depthRear * (dir > 0 ? FAN_STEP : sx);
+  const rearY = -depthRear * (dir > 0 ? FAN_STEP : sy);
+
+  // Outer-most sheet (index = 0) wraps with the largest radius so stacked turning sheets never intersect.
+  const outerLayer = Math.min(4, props.count - 1 - props.index);
+  const maxRadius = Math.min(width * 0.078, 66) + outerLayer * 4;
+
+  let lastBlurAttr = '';
+
   function draw(progress: number, progressSpeed = 0) {
-    const lift = Math.sin(Math.PI * progress);
-    const spread = spreadDistance * lift;
-    const feed = width * progress + initialOffset * (1 - progress) + spread;
-    const radius = Math.min((Math.min(width * 0.085, 80) + (props.count - props.index - 1) * 4) * lift, feed / (Math.PI - 0.8));
-    const bend = width - radius * 0.8;
-    const flatWidth = Math.max(0, bend - feed);
-    const cut = Math.max(0, Math.min(width, width - flatWidth));
-    const y = -initialOffset * (1 - progress);
-    page.style.transform = 'translate(' + feed + 'px, ' + y + 'px)';
-    page.style.clipPath = 'inset(0 ' + cut + 'px 0 0)';
+    const p = clamp01(progress);
+    const sinP = Math.sin(Math.PI * p);
+    const lift = sinP > 0 ? Math.pow(sinP, 1.5) : 0;
+    const radius = maxRadius * lift;
 
-    // Horizontal shutter blur follows the card's actual speed in px/ms.
-    // Both ends stay sharp, including after an interrupted turn.
-    const speed = Math.abs(width - initialOffset + spreadDistance * Math.PI * Math.cos(Math.PI * progress)) * progressSpeed;
-    const blur = Math.min(10, speed * 2.2);
-    motionBlur.value!.setAttribute('stdDeviation', blur.toFixed(2) + ' ' + (blur * 0.06).toFixed(2));
-    page.style.filter = blur > 0.05 ? movingFilter : originalFilter;
+    const y = frontY * (1 - p) + rearY * p;
+    const baseEdgeOffset = frontX * (1 - p) + rearX * p;
+    // Cylinder apex sits at bend + radius = width + baseEdgeOffset + 0.55 * radius,
+    // clearing the stationary underlay card's right edge (width) cleanly at all p in (0, 1).
+    const bend = width + baseEdgeOffset - 0.45 * radius;
 
-    const returned = Math.max(0, feed + radius * 0.8 - Math.PI * radius);
-    back.value!.style.width = returned + 'px';
-    back.value!.style.transform = 'translate3d(' + (bend - returned + finalOffset * progress) + 'px, ' + -finalOffset * progress + 'px, ' + -2 * radius + 'px)';
-    back.value!.style.opacity = returned > 0.5 ? '1' : '0';
-    shadow.value!.style.left = feed - 22 + 'px';
-    shadow.value!.style.top = y + 'px';
-    shadow.value!.style.opacity = String(lift * 0.25);
-    shadow.value!.style.visibility = flatWidth > 0 ? 'visible' : 'hidden';
+    // Exact inextensible arc-length conservation:
+    // total sheet length = L_front + L_arc + L_back === width for all p in [0, 1].
+    const arcLen = Math.PI * radius;
+    const sLead = p * (width + arcLen);
+    const sTail = sLead - width;
 
-    const stripWidth = 2 * radius * Math.sin(step / 2) + 0.35;
-    angles.forEach((angle, i) => {
+    // --- 1. Live front flat segment (s <= 0) ---
+    const flatWidth = Math.max(0, Math.min(width, -sTail));
+    if (flatWidth > 0.25) {
+      const xLeft = bend - flatWidth;
+      const cut = Math.max(0, width - flatWidth);
+      page.style.visibility = originalVisibility;
+      page.style.transform = `translate3d(${xLeft.toFixed(2)}px, ${y.toFixed(2)}px, 0)`;
+      page.style.clipPath = cut > 0.1 ? `inset(0 ${cut.toFixed(2)}px 0 0)` : '';
+    } else {
+      page.style.visibility = 'hidden';
+      page.style.clipPath = 'inset(0 100% 0 0)';
+    }
+
+    // Subtle horizontal shutter blur proportional to real linear velocity (px/ms).
+    const speedPxPerMs = width * Math.abs(progressSpeed);
+    const blur = Math.min(3.2, speedPxPerMs * 0.68);
+    if (blur > 0.14 && flatWidth > 0.25) {
+      const attr = `${blur.toFixed(2)} ${(blur * 0.05).toFixed(2)}`;
+      if (attr !== lastBlurAttr) {
+        motionBlur.value!.setAttribute('stdDeviation', attr);
+        lastBlurAttr = attr;
+      }
+      if (page.style.filter !== movingFilter) page.style.filter = movingFilter;
+    } else if (page.style.filter !== originalFilter) {
+      page.style.filter = originalFilter;
+    }
+
+    // --- 2. Half-cylinder strips (0 <= s <= pi * radius) ---
+    const s0 = Math.max(0, sTail);
+    const s1 = Math.min(arcLen, sLead);
+    const shadeAlpha = clamp01(radius / 12);
+    root.value!.style.setProperty('--curl-shade-alpha', shadeAlpha.toFixed(3));
+
+    const overlap = Math.min(0.7, radius * 0.2);
+    for (let i = 0; i < SEGMENTS; i++) {
       const strip = strips.value[i];
-      const x = bend + radius * Math.sin(angle.start);
-      const z = -radius * (1 - Math.cos(angle.start));
-      strip.style.width = stripWidth + 'px';
-      strip.style.transform = 'translate3d(' + x + 'px, ' + y + 'px, ' + z + 'px) rotateY(' + angle.degrees + 'deg)';
-      strip.style.opacity = radius > 0.1 ? '1' : '0';
-    });
+      if (!strip) continue;
+      if (radius < 0.25) {
+        strip.style.opacity = '0';
+        continue;
+      }
+      const angle = angles[i];
+      const a = Math.max(radius * angle.start, s0);
+      const b = Math.min(radius * angle.end, s1);
+      if (b - a < 0.08) {
+        strip.style.opacity = '0';
+        continue;
+      }
+
+      const thetaA = a / radius;
+      const dTheta = (b - a) / radius;
+      const thetaMid = thetaA + dTheta * 0.5;
+      const chord = 2 * radius * Math.sin(dTheta * 0.5) + overlap;
+      const x = bend + radius * Math.sin(thetaA);
+      const z = -radius * (1 - Math.cos(thetaA));
+
+      // Taper strip height to match the card's rounded corners as its leading/trailing edge curls through.
+      const sMid = (a + b) * 0.5;
+      const dEdge = Math.min(sLead - sMid, sMid - sTail);
+      let dy = 0;
+      if (dEdge < cornerRadius) {
+        const dx = cornerRadius - Math.max(0, dEdge);
+        dy = cornerRadius - Math.sqrt(Math.max(0, cornerRadius * cornerRadius - dx * dx));
+      }
+      const scaleY = Math.max(0.05, (height - 2 * dy) / height);
+      const scaleX = chord / BASE_STRIP_WIDTH;
+      const deg = (thetaMid * 180) / Math.PI;
+
+      strip.style.transform = `translate3d(${x.toFixed(2)}px, ${y.toFixed(2)}px, ${z.toFixed(2)}px) rotateY(${deg.toFixed(2)}deg) scale3d(${scaleX.toFixed(4)}, ${scaleY.toFixed(4)}, 1)`;
+      strip.style.opacity = '1';
+    }
+
+    // --- 3. Flat rear segment (s >= pi * radius), flush to the cylinder exit at x = bend ---
+    const backWidth = Math.max(0, Math.min(width, sLead - arcLen));
+    const backEl = back.value!;
+    if (backWidth > 0.25) {
+      const rightCorner =
+        cornerRadius *
+        clamp01(1 - radius / Math.max(cornerRadius, 1)) *
+        clamp01(backWidth / (cornerRadius * 2));
+      backEl.style.width = `${backWidth.toFixed(2)}px`;
+      backEl.style.transform = `translate3d(${(bend - backWidth).toFixed(2)}px, ${y.toFixed(2)}px, ${(-2 * radius).toFixed(2)}px)`;
+      backEl.style.borderRadius = `${cornerRadius}px ${rightCorner.toFixed(1)}px ${rightCorner.toFixed(1)}px ${cornerRadius}px`;
+      backEl.style.setProperty('--curl-back-shade', (lift * 0.9).toFixed(3));
+      backEl.style.opacity = '1';
+    } else {
+      backEl.style.opacity = '0';
+    }
+
+    // --- 4. Shadows cast onto the stationary underlay card (clipped to its rounded bounds) ---
+    const creaseEl = creaseShadow.value!;
+    if (lift > 0.01 && radius > 0.4) {
+      const shadowW = Math.max(24, radius * 1.65);
+      creaseEl.style.width = `${shadowW.toFixed(1)}px`;
+      creaseEl.style.transform = `translate3d(${(bend - shadowW * 0.78).toFixed(2)}px, ${y.toFixed(2)}px, 0)`;
+      creaseEl.style.opacity = (lift * 0.85).toFixed(3);
+    } else {
+      creaseEl.style.opacity = '0';
+    }
+
+    const edgeEl = edgeShadow.value!;
+    if (flatWidth > 1 && lift > 0.01) {
+      const xLeft = bend - flatWidth;
+      edgeEl.style.transform = `translate3d(${(xLeft - 24).toFixed(2)}px, ${y.toFixed(2)}px, 0)`;
+      edgeEl.style.opacity = (lift * 0.85).toFixed(3);
+    } else {
+      edgeEl.style.opacity = '0';
+    }
   }
 
-  draw(0);
-  let start: number | undefined;
+  const initialP = dir > 0 ? 0 : 1;
+  draw(initialP, 0);
+
+  let virtualElapsed = 0;
+  let lastTime: number | undefined;
+
   function tick(time: number) {
-    if (stopped) return;
-    start ??= time;
-    const elapsed = Math.min(1, (time - start) / props.duration);
-    draw((1 - Math.cos(Math.PI * elapsed)) / 2, (Math.PI * Math.sin(Math.PI * elapsed)) / (2 * props.duration));
-    if (elapsed < 1) frame = requestAnimationFrame(tick);
-    else finish();
+    if (finished) return;
+    const dt = lastTime === undefined ? 0 : Math.min(48, Math.max(0, time - lastTime));
+    lastTime = time;
+    const rate = props.fastForward ? 1.85 : 1;
+    virtualElapsed += dt * rate;
+
+    const local = virtualElapsed - props.delay;
+    if (local <= 0) {
+      draw(initialP, 0);
+      frame = requestAnimationFrame(tick);
+      return;
+    }
+
+    const t = Math.min(1, local / props.duration);
+    const { value, speed } = easeTurn(t);
+    const p = dir > 0 ? value : 1 - value;
+    const dpdt = (speed / props.duration) * rate;
+    draw(p, dpdt);
+
+    if (t < 1) {
+      frame = requestAnimationFrame(tick);
+    } else {
+      draw(dir > 0 ? 1 : 0, 0);
+      complete();
+    }
   }
+
   frame = requestAnimationFrame(tick);
   observer = new ResizeObserver(() => {
-    if (stage.clientWidth !== width || stage.clientHeight !== height) finish();
+    if (stage.clientWidth !== width || stage.clientHeight !== height) complete();
   });
   observer.observe(stage);
   document.addEventListener('visibilitychange', onVisibilityChange);
 });
 
 onBeforeUnmount(() => {
-  stopped = true;
+  finished = true;
   cleanup();
 });
 </script>
 
 <template>
-  <div class="page-curl" aria-hidden="true" inert>
+  <div ref="root" class="page-curl" aria-hidden="true" inert>
     <svg class="curl-filters" xmlns="http://www.w3.org/2000/svg" width="0" height="0">
       <defs>
-        <filter :id="motionFilterId" x="-20%" y="-2%" width="140%" height="104%" color-interpolation-filters="sRGB">
+        <filter :id="motionFilterId" x="-12%" y="-2%" width="124%" height="104%" color-interpolation-filters="sRGB">
           <feGaussianBlur ref="motionBlur" stdDeviation="0 0" />
         </filter>
       </defs>
     </svg>
-    <div ref="viewport" class="curl-rear" :style="{ zIndex: 450 - index }">
+
+    <!-- Rear flat segment: inner-most sheet (larger index) sits closest to the underlay card (500) -->
+    <div ref="viewport" class="curl-rear" :style="{ zIndex: 430 + index }">
       <div ref="back" class="curl-back"></div>
     </div>
-    <div class="curl-front" :style="{ zIndex: 600 + (count - index) * 2 + 1 }">
-      <div ref="shadow" class="curl-shadow"></div>
+
+    <!-- Shadows cast onto the stationary underlay card (500), clipped to its rounded silhouette -->
+    <div class="curl-cast-stage" :style="{ zIndex: 520 + (count - index) }">
+      <div ref="creaseShadow" class="curl-crease-shadow"></div>
+      <div ref="edgeShadow" class="curl-edge-shadow"></div>
     </div>
+
+    <!-- 32 half-cylinder strips split at theta = pi/2 so the front wraps over 500 and the rear wraps behind 500 -->
     <div
       v-for="(angle, segment) in angles"
       :key="segment"
       class="curl-slice"
-      :class="segment < SEGMENTS / 2 ? 'is-front' : 'is-rear'"
-      :style="{ zIndex: segment < SEGMENTS / 2 ? 600 + (count - index) * 2 + 1 : 450 - index }">
-      <div ref="strips" class="curl-strip" :style="{ '--curl-shade-start': angle.shadeStart, '--curl-shade-end': angle.shadeEnd }"></div>
+      :style="{ zIndex: segment < SEGMENTS / 2 ? 600 + (count - index) * 2 + 1 : 430 + index }">
+      <div
+        ref="strips"
+        class="curl-strip"
+        :style="{
+          '--curl-light-start': angle.lightStart,
+          '--curl-light-end': angle.lightEnd,
+          '--curl-dark-start': angle.darkStart,
+          '--curl-dark-end': angle.darkEnd,
+        }"></div>
     </div>
   </div>
 </template>
 
 <style scoped>
 .page-curl {
-  /* These two layers must paint on opposite sides of the destination card. */
+  /* Children must participate directly in `.card-stack`'s stacking context
+     so front and rear halves bracket the stationary underlay card (z-index: 500). */
   display: contents;
   pointer-events: none;
 }
@@ -174,14 +402,21 @@ onBeforeUnmount(() => {
   pointer-events: none;
 }
 
-.curl-front,
 .curl-rear,
 .curl-slice {
   position: absolute;
   inset: 0;
   pointer-events: none;
-  perspective: 2200px;
+  perspective: 2000px;
   perspective-origin: right center;
+}
+
+.curl-cast-stage {
+  position: absolute;
+  inset: 0;
+  border-radius: var(--mdui-shape-corner-extra-large);
+  overflow: hidden;
+  pointer-events: none;
 }
 
 .curl-back,
@@ -192,25 +427,67 @@ onBeforeUnmount(() => {
   left: 0;
   transform-origin: left center;
   background-color: rgb(var(--mdui-color-surface));
-  border-block: 1px solid rgba(var(--mdui-color-on-surface), 0.38);
-  will-change: transform;
+  will-change: transform, opacity;
 }
 
 .curl-back {
   border: 1px solid rgba(var(--mdui-color-on-surface), 0.38);
-  border-radius: var(--mdui-shape-corner-extra-large);
   box-shadow: var(--mdui-elevation-level1);
+  overflow: hidden;
+  opacity: 0;
+}
+
+.curl-back::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(90deg, rgba(0, 0, 0, 0.02) 0%, rgba(0, 0, 0, 0.05) 65%, rgba(0, 0, 0, 0.14) 100%);
+  opacity: var(--curl-back-shade, 0);
+  pointer-events: none;
 }
 
 .curl-strip {
-  background-image: linear-gradient(90deg, rgba(0, 0, 0, var(--curl-shade-start)), rgba(0, 0, 0, var(--curl-shade-end)));
+  width: 16px;
+  border-block: 1px solid rgba(var(--mdui-color-on-surface), 0.38);
+  opacity: 0;
 }
 
-.curl-shadow {
+.curl-strip::after {
+  content: '';
   position: absolute;
+  inset: 0;
+  background-image:
+    linear-gradient(90deg, rgba(255, 255, 255, var(--curl-light-start)), rgba(255, 255, 255, var(--curl-light-end))),
+    linear-gradient(90deg, rgba(0, 0, 0, var(--curl-dark-start)), rgba(0, 0, 0, var(--curl-dark-end)));
+  opacity: var(--curl-shade-alpha, 1);
+  pointer-events: none;
+}
+
+.curl-crease-shadow {
+  position: absolute;
+  top: 0;
   bottom: 0;
-  width: 24px;
-  background: linear-gradient(90deg, transparent, rgba(0, 0, 0, 0.5));
-  filter: blur(5px);
+  left: 0;
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgba(0, 0, 0, 0.08) 38%,
+    rgba(0, 0, 0, 0.28) 76%,
+    rgba(0, 0, 0, 0.14) 90%,
+    transparent 100%
+  );
+  opacity: 0;
+  will-change: transform, opacity;
+}
+
+.curl-edge-shadow {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 26px;
+  background: linear-gradient(90deg, transparent 0%, rgba(0, 0, 0, 0.24) 100%);
+  opacity: 0;
+  will-change: transform, opacity;
 }
 </style>

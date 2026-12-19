@@ -378,32 +378,40 @@ function applySearch() {
 
 watch([search, activeCategory], applySearch, { flush: 'post' });
 
-// Every crossed sheet moves right and wraps around the stack's trailing edge.
-const PAGE_TURN_DURATION = 320;
+// Forward turns peel crossed sheets right and tuck them behind the stack;
+// backward turns uncurl crossed sheets out from behind the right edge onto the front.
+const SINGLE_TURN_DURATION = 380;
 type CategoryKey = (typeof categories)[number]['key'];
-const leavingKeys = ref<CategoryKey[]>([]);
-const enteringKey = ref<CategoryKey | null>(null);
+type TurningSheet = { key: CategoryKey; page: HTMLElement; delay: number };
+
+const turningKeys = ref<CategoryKey[]>([]);
+const underlayKey = ref<CategoryKey | null>(null);
+const turnDirection = ref<1 | -1>(1);
+const turnDuration = ref(SINGLE_TURN_DURATION);
+const turnStartSpacing = ref({ x: 8, y: 8 });
 const queuedCategory = ref<CategoryKey | null>(null);
-const turningPages = shallowRef<{ key: CategoryKey; page: HTMLElement }[]>([]);
+const turningPages = shallowRef<TurningSheet[]>([]);
 const finishedPages = new Set<CategoryKey>();
 const reducedMotion = ref(false);
-const isTurning = computed(() => leavingKeys.value.length > 0);
+const isTurning = computed(() => turningKeys.value.length > 0);
 const railActive = computed(() => queuedCategory.value ?? activeCategory.value);
 let turnTimer: number | undefined;
 let motionQuery: MediaQueryList | undefined;
 
 function cardClasses(key: string) {
+  const isUnderlay = underlayKey.value === key;
   return {
     'is-active': activeCategory.value === key,
-    'is-leaving': leavingKeys.value.includes(key as CategoryKey),
-    'is-entering': enteringKey.value === key,
+    'is-turning-sheet': turningKeys.value.includes(key as CategoryKey),
+    'is-underlay': isUnderlay,
+    'is-emerging': isUnderlay && turnDirection.value > 0,
+    'is-receding': isUnderlay && turnDirection.value < 0,
   };
 }
 
 function selectCategory(key: CategoryKey) {
   if (isTurning.value) {
-    // Coalesce rapid clicks to the latest destination instead of losing input
-    // or making the user sit through a queue of intermediate pages.
+    // Coalesce rapid clicks and fast-forward the active turn instead of dropping input.
     queuedCategory.value = key === activeCategory.value ? null : key;
     return;
   }
@@ -411,30 +419,47 @@ function selectCategory(key: CategoryKey) {
 
   const from = activeIndex.value;
   const to = categories.findIndex((cat) => cat.key === key);
-  const direction = Math.sign(to - from);
+  const direction: 1 | -1 = to > from ? 1 : -1;
+  const count = Math.abs(to - from);
   const cards = form.value?.querySelectorAll<HTMLElement>('.category-card');
-  const crossed = Array.from({ length: Math.abs(to - from) }, (_, i) => {
-    const index = from + i * direction;
-    return { key: categories[index].key, page: cards?.[index] };
-  }).filter((sheet): sheet is { key: CategoryKey; page: HTMLElement } => Boolean(sheet.page));
+
+  // Ordered from front-most (outer-most, index 0) to inner-most:
+  // forward: [from, from+1, ..., to-1]; backward: [to, to+1, ..., from-1].
+  const stagger = count > 1 ? Math.min(46, Math.round(135 / (count - 1))) : 0;
+  const sheetDuration = count === 1 ? SINGLE_TURN_DURATION : Math.max(310, 360 - count * 8);
+  const crossed: TurningSheet[] = Array.from({ length: count }, (_, i) => {
+    const index = direction > 0 ? from + i : to + i;
+    const delay = direction > 0 ? i * stagger : (count - 1 - i) * stagger;
+    return { key: categories[index].key, page: cards?.[index], delay };
+  }).filter((sheet): sheet is TurningSheet => Boolean(sheet.page));
+
+  // Snapshot the live fan spacing before clearing peek so clicks from the rim launch seamlessly.
+  const startSpacing = { ...fanSpacing.value };
   hit.value = null;
   activeCategory.value = key;
   if (reducedMotion.value || !crossed.length) return;
 
+  turnDirection.value = direction;
+  turnDuration.value = sheetDuration;
+  turnStartSpacing.value = startSpacing;
   turningPages.value = crossed;
   finishedPages.clear();
-  leavingKeys.value = crossed.map((sheet) => sheet.key);
-  enteringKey.value = key;
+  turningKeys.value = crossed.map((sheet) => sheet.key);
+  // Forward reveals `to` as the stationary underlay; backward keeps `from` anchored underneath
+  // at (0, 0) while returning sheets wrap cleanly around its right edge, then fans it back on finish.
+  underlayKey.value = direction > 0 ? key : categories[from].key;
+
   // The curl normally completes the turn; this also releases a hidden webview
   // whose animation frames have been suspended.
-  turnTimer = window.setTimeout(finishPageTurn, PAGE_TURN_DURATION + 100);
+  const totalDuration = sheetDuration + (count - 1) * stagger;
+  turnTimer = window.setTimeout(finishPageTurn, totalDuration + 180);
 }
 
 function finishPageTurn() {
   window.clearTimeout(turnTimer);
   turnTimer = undefined;
-  leavingKeys.value = [];
-  enteringKey.value = null;
+  turningKeys.value = [];
+  underlayKey.value = null;
   turningPages.value = [];
   finishedPages.clear();
   const next = queuedCategory.value;
@@ -463,17 +488,39 @@ function cardDepth(key: string) {
   const distance = index < 0 || active < 0 ? 0 : Math.abs(index - active);
   const depth = Math.min(FAN_LAYERS, distance);
   const owns = stripOwner(depth) === index;
-  const turningIndex = leavingKeys.value.indexOf(key as CategoryKey);
+
+  const turningIndex = turningKeys.value.indexOf(key as CategoryKey);
   if (turningIndex >= 0) {
-    const offset = Math.min(FAN_LAYERS, turningIndex) * FAN_STEP;
-    return { zIndex: 600 + (leavingKeys.value.length - turningIndex) * 2, transform: 'translate(' + offset + 'px, ' + -offset + 'px)' };
+    const startDepth =
+      turnDirection.value > 0
+        ? Math.min(FAN_LAYERS, turningIndex)
+        : Math.min(FAN_LAYERS, turningKeys.value.length - turningIndex);
+    const sx = turnStartSpacing.value.x;
+    const sy = turnStartSpacing.value.y;
+    return {
+      zIndex: 600 + (turningKeys.value.length - turningIndex) * 2,
+      transform: `translate3d(${startDepth * sx}px, ${-startDepth * sy}px, 0)`,
+    };
   }
-  if (key === enteringKey.value) return { zIndex: 500 };
+
+  if (key === underlayKey.value) {
+    // Stay anchored within [0, width] so turning sheets never intersect a protruding right rim;
+    // subtle depth breathing runs via CSS keyframes (`.is-emerging` / `.is-receding`).
+    return {
+      zIndex: 500,
+      '--turn-duration': `${turnDuration.value}ms`,
+    };
+  }
+
   if (depth === 0) return { zIndex: (40 - distance) * 10 };
+
   const spacing = fanSpacing.value;
+  const isTarget = peek.value !== null && owns && depth === peekStrip.value;
+  const nudgeX = isTarget && peek.value === 'right' ? 3 : 0;
+  const nudgeY = isTarget && peek.value === 'top' ? 3 : 0;
   return {
     zIndex: (40 - distance) * 10 + (owns ? 1 : 0),
-    transform: `translate(${depth * spacing.x}px, ${depth * -spacing.y}px)`,
+    transform: `translate3d(${depth * spacing.x + nudgeX}px, ${-(depth * spacing.y + nudgeY)}px, 0)`,
     // A peek answers fast; a flip started from the rim is already in motion.
     transitionDuration: peek.value ? PEEK_DURATION : undefined,
     // Names arrive from the front backwards, in the order the sheets are stacked.
@@ -1329,7 +1376,11 @@ async function replacePreset() {
             :page="sheet.page"
             :index="index"
             :count="turningPages.length"
-            :duration="PAGE_TURN_DURATION"
+            :duration="turnDuration"
+            :delay="sheet.delay"
+            :direction="turnDirection"
+            :start-spacing="turnStartSpacing"
+            :fast-forward="queuedCategory !== null"
             @finish="onPageTurnFinish(sheet.key)" />
           <!-- ==================== PRESETS ==================== -->
           <section
@@ -2041,20 +2092,52 @@ async function replacePreset() {
   pointer-events: none;
 }
 
-.category-card.is-leaving {
+.category-card.is-turning-sheet {
   will-change: transform, clip-path, filter;
   transition: none;
 }
 
-.category-card.is-entering {
+.category-card.is-underlay {
   transition: none;
+}
+
+.category-card.is-emerging {
+  animation: card-emerge var(--turn-duration, 380ms) cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.category-card.is-receding {
+  animation: card-recede var(--turn-duration, 380ms) cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes card-emerge {
+  from {
+    transform: scale(0.992);
+    filter: brightness(0.96);
+  }
+  to {
+    transform: scale(1);
+    filter: brightness(1);
+  }
+}
+
+@keyframes card-recede {
+  from {
+    transform: scale(1);
+    filter: brightness(1);
+  }
+  to {
+    transform: scale(0.992);
+    filter: brightness(0.96);
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {
   .category-card {
     transition: none !important;
+    animation: none !important;
   }
 }
+
 .category-card.is-active {
   box-shadow: var(--mdui-elevation-level2);
 }
@@ -2067,11 +2150,11 @@ async function replacePreset() {
   pointer-events: none;
 }
 
-.category-card:not(.is-active):not(.is-leaving) > * {
+.category-card:not(.is-active):not(.is-turning-sheet):not(.is-underlay) > * {
   visibility: hidden;
 }
 
-.category-card:not(.is-active):not(.is-leaving) .settings-scroll {
+.category-card:not(.is-active):not(.is-turning-sheet):not(.is-underlay) .settings-scroll {
   overflow: hidden;
 }
 
@@ -2118,7 +2201,7 @@ async function replacePreset() {
 
 /* …and behind the front sheet every child is blanked, which would take the tab
    with it. */
-.category-card:not(.is-active) > .sheet-tab {
+.category-card:not(.is-active):not(.is-turning-sheet):not(.is-underlay) > .sheet-tab {
   visibility: visible;
 }
 
