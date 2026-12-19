@@ -1,12 +1,12 @@
 # 多卡渲染架构设计
 
 > [!WARNING]
-> 这是一个实验性功能，在其它环境可能会导致软件崩溃与渲染过慢。支持任意 N 张支持 Vulkan Video H.264 编码的显卡并行（检测到的所有可编码适配器都会加入；已验证 Windows 下 NVIDIA 独显 + AMD 核显有明显收益）。内置 Vulkan H.264 编码上限为 4096×4096，超过该尺寸（例如 8K）时多卡不会启用，主流程会回退到单卡编码（H.264 请求会改用 HEVC/AV1）。
+> 这是一个实验性功能，在其它环境可能会导致软件崩溃与渲染过慢。支持任意 N 张支持 Vulkan Video H.264 或 HEVC 编码的显卡并行（检测到的所有可编码适配器都会加入；已验证 Windows 下 NVIDIA 独显 + AMD 核显有明显收益）。内置 Vulkan H.264 编码上限为 4096×4096，超过该尺寸（例如 8K）时 H.264 不会启用多卡；HEVC 多卡不受 4096 限制，按各设备能力创建会话并由探针校验。单卡路径对超过 4096 的硬件 H.264 请求会自动改用 HEVC。
 
 ## 当前设计目标与不变量
 
 - **设备隔离**：每张 GPU 运行在独立的渲染子进程中，拥有独立的 Vulkan 设备、队列与编码会话，避免同一驱动实例内多卡资源互相干扰。
-- **多端独立编码**：每张卡各自维护编码器状态（SPS/PPS、DPB 参考帧、GOP），每个 GPU 只处理自己连续的帧区间；拼接依赖 H.264 码流在 IDR 处的解码器重置。
+- **多端独立编码**：每张卡各自维护编码器状态（H.264 的 SPS/PPS、HEVC 的 VPS/SPS/PPS，DPB 参考帧、GOP），每个 GPU 只处理自己连续的帧区间；拼接依赖 H.264/HEVC 码流在 IDR 处的解码器重置。
 - **等时收敛**：调度器以实测渲染速率切分剩余帧，目标是 N 张 GPU 同时结束；切分不是一次性的，后完成的 GPU 会接管其它卡尚未派发的区间。
 - **帧覆盖完整**：任意时刻已提交分段与待处理区间构成 `[0, total)` 的精确划分，缺口、重叠与空区间都视为错误。
 - **单卡等价**：可编码设备不足 2 张、辅助卡故障或准备失败时回退到既有单卡路径，不改动单卡行为与输出。
@@ -25,15 +25,15 @@ Phi-TK.exe render (父进程)
         │ stdin Request / stdout Event（JSON Lines）
         ├─ Phi-TK.exe render-worker <assets>   [PRIMARY, 主卡, index 0]
         │   ├─ 渲染主循环（离屏帧环 + 场景更新/绘制/YUV 转换/NV12 拷贝）
-        │   └─ worker-encoder 线程（异步提交/回收 H.264 编码）
+        │   └─ worker-encoder 线程（异步提交/回收 H.264/HEVC 编码）
         ├─ Phi-TK.exe render-worker <assets>   [AUX 1, 辅助卡, index 1]
         │   ├─ 渲染主循环
         │   └─ worker-encoder 线程
         └─ ... 每个可编码适配器一个 worker
 ```
 
-- 所有 worker 通过 `MINIQUAD_VULKAN_DEVICE_INDEX` 指定要打开的物理设备枚举索引（不按 vendor / 驱动族过滤），因此可以任意组合 N 张支持 Vulkan H.264 编码的显卡（包括同厂商多张卡）；启动后核对实际选中的索引与 vendor/device ID，保证不同 worker 不会落到同一物理设备。
-- 设备选择不限定厂商，只要求适配器具备图形队列与 `VK_KHR_video_queue` / `VK_KHR_video_encode_queue` / `VK_KHR_video_encode_h264`；检测到的所有可编码适配器都会加入，主卡优先选择离散显卡，其余设备按“离散优先、同类型保持枚举顺序”排列为辅助 worker。
+- 所有 worker 通过 `MINIQUAD_VULKAN_DEVICE_INDEX` 指定要打开的物理设备枚举索引（不按 vendor / 驱动族过滤），因此可以任意组合 N 张支持 Vulkan H.264/HEVC 编码的显卡（包括同厂商多张卡）；启动后核对实际选中的索引与 vendor/device ID，保证不同 worker 不会落到同一物理设备。
+- 设备选择不限定厂商，只要求适配器具备图形队列与 `VK_KHR_video_queue` / `VK_KHR_video_encode_queue`，并按 `video_codec` 检查 `VK_KHR_video_encode_h264`（`h264_encode`）或 `VK_KHR_video_encode_h265`（`hevc_encode`）；检测到的所有可编码适配器都会加入，主卡优先选择离散显卡，其余设备按“离散优先、同类型保持枚举顺序”排列为辅助 worker。
 - 父子进程只通过 stdin/stdout 协议与临时目录中的分段文件通信；渲染数据不经过 IPC。
 - worker 是同一个可执行文件的 `render-worker <assets>` 入口，内部复用单卡的场景构建、`YuvTarget`、`VideoContext` 与 `VulkanVideoEncoder`。
 
@@ -45,7 +45,7 @@ Phi-TK.exe render (父进程)
 | `multi_gpu/prepare.rs` | 设备探测、角色分配（PRIMARY=0 / AUX=1..N−1）、启动 N 个 worker、生成 `PreparedRender` |
 | `multi_gpu/process.rs` | worker 子进程生命周期、stdin 请求写入、stdout 事件读取、存活与心跳检测、速率 EWMA |
 | `multi_gpu/progress.rs` | 进度账本：已提交分段的覆盖校验、设备忙碌时间统计、`MultiProgress` 事件生成 |
-| `multi_gpu/protocol.rs` | 父子进程消息定义（`WorkerInit` / `Request` / `Event`）与分段路径规则 |
+| `multi_gpu/protocol.rs` | 父子进程消息定义（`WorkerInit` / `Request` / `Event`）与按 codec 选择 `.h264` / `.h265` 的分段路径规则 |
 | `multi_gpu/coordinator.rs` | 协调器事件循环：收事件、检查存活、结算辅助 worker、分配任务、发布进度、驱动 mux |
 | `multi_gpu/mux.rs` | `OutputMux`：按连续帧序把完成分段流式送入 ffmpeg 封装（视频与已编码音频均流拷贝） |
 | `multi_gpu/worker.rs` | worker 主流程：初始化编码器、场景预热、逐帧离屏渲染与编码提交、探针 |
@@ -119,9 +119,9 @@ mux.finish()
 
 ### 初始化
 
-- 按 `WorkerInit` 创建 `VideoContext`：H.264 会话 + 16 个 NV12 源图像槽（`G8_B8_R8_2PLANE_420_UNORM`，图形/视频队列共享）。
+- 按 `WorkerInit` 创建 `VideoContext`：按 `video_codec` 创建 H.264 或 HEVC 会话 + 16 个 NV12 源图像槽（`G8_B8_R8_2PLANE_420_UNORM`，图形/视频队列共享）。HEVC 的 coded 尺寸按最小 CU 与 `encodeInputPictureGranularity` 对齐，源图像按 coded 尺寸分配，超出显示尺寸的部分由 SPS conformance window 裁剪。
 - 开启 miniquad 离屏模式，创建 2 套 `MSRenderTarget` 与 `YuvTarget`（与命令缓冲环深度一致）。
-- PRIMARY 在 Ready 前预加载场景；所有辅助 worker 各执行 40 帧彩色探针编码与解码校验，随后立即加载场景，使探测与场景加载同 PRIMARY 的采样渲染重叠。
+- PRIMARY 在 Ready 前预加载场景；所有辅助 worker 各执行 40 帧彩色探针编码与解码校验（探针文件按 codec 使用 `.h264` / `.h265`，解码输入格式对应 `h264` / `hevc`），随后立即加载场景，使探测与场景加载同 PRIMARY 的采样渲染重叠。
 
 ### 逐帧阶段
 
@@ -151,8 +151,8 @@ mux.finish()
 
 ### 异步编码上下文
 
-- `VideoContext` 保存一个 H.264 编码会话（同一会话保证 P 帧参考关系正确）、16 个 NV12 源图像及每个源槽的**拷贝信号量**。
-- `vulkan_encode` 的异步槽（`ASYNC_SLOT_COUNT = 4`）各自持有命令缓冲、fence、码流缓冲与查询池。提交路径只记录并 `queue_submit`（视频队列等待源槽拷贝信号量），不等待 fence；回收路径按提交顺序取最旧槽，等待 fence 后读取查询结果，并在 IDR 帧前补写参数集。
+- `VideoContext` 保存一个 H.264 或 HEVC 编码会话（同一会话保证 P 帧参考关系正确）、16 个 NV12 源图像及每个源槽的**拷贝信号量**。
+- `vulkan_encode` 的异步槽（`ASYNC_SLOT_COUNT = 4`）各自持有命令缓冲、fence、码流缓冲与查询池。提交路径只记录并 `queue_submit`（视频队列等待源槽拷贝信号量），不等待 fence；回收路径按提交顺序取最旧槽，等待 fence 后读取查询结果，并在 IDR 帧前补写参数集。H.264 与 HEVC 共用 `encode_h26x` 的 I/P 预测结构、DPB 槽轮换、码率控制重置与异步回收路径，仅 picture/slice 结构按 codec 分支；HEVC 每个 P 帧内联短时 RPS（单参考、负向 delta POC 0）。
 - 所有源图像在初始化阶段通过一次命令提交完成布局转换，避免逐槽提交的启动开销。
 
 ### 离屏帧环（miniquad）
@@ -168,7 +168,7 @@ mux.finish()
 ## 9. 输出封装（`OutputMux`）
 
 - 每个分段完成后先校验存在且非空，再进入 `Progress.jobs`；`OutputMux::pump` 只在 `schedule.mux_ready` 为真且下一个连续分段（键等于 `next`）已提交时启动流式封装。
-- 启动封装前调用 `finish_audio` 汇合后台音频编码线程；随后拉起 `ffmpeg`，视频以 `-f h264 -r <fps> -i pipe:0` 原始码流输入，音频作为第二输入；视频 `-c:v copy -tag:v avc3`（`avc3` 允许各分段携带自己的 SPS/PPS）、音频 `-c:a copy`，两者都直接流拷贝封装，不再二次重编码。
+- 启动封装前调用 `finish_audio` 汇合后台音频编码线程；随后拉起 `ffmpeg`，视频按 codec 以 `-f h264 -r <fps> -i pipe:0` 或 `-f hevc -r <fps> -i pipe:0` 原始码流输入，音频作为第二输入；视频 `-c:v copy` 流拷贝，H.264 使用 `-tag:v avc3`、HEVC 使用 `-tag:v hev1`（允许各分段携带自己的参数集），音频 `-c:a copy`，两者都直接流拷贝封装，不再二次重编码。
 - 分段数据由独立 `gpu-mux-writer` 线程读取文件并写入 ffmpeg stdin，协调器只做非阻塞入队，避免管道背压阻塞控制循环。
 - `finish` 校验 `next == total` 后关闭输入并等待封装进程退出。
 
@@ -184,7 +184,7 @@ mux.finish()
 ## 11. 故障处理与回退
 
 - **入口回退**：`prepare` 在可编码设备不足 2 张、编码器配置不支持、帧数不足或准备失败时返回 `None`，由主流程走单卡路径；`set_total` 在 `total < fps × 4` 时拒绝启用多卡。
-- **分辨率上限**：多卡依赖内置 Vulkan H.264，编码上限为 4096×4096；`prepare` 在任一维度超过该值时静默返回 `None`，由单卡路径处理。单卡路径对超过 4096 的硬件 H.264 请求会改用 HEVC（NVENC 与 Vulkan H.264 均限 4096×4096，8K 需要 HEVC/AV1）。
+- **分辨率上限**：多卡内置 Vulkan H.264 编码上限为 4096×4096，`prepare` 在 `video_codec == "h264"` 且任一维度超过该值时静默返回 `None`，由单卡路径处理；HEVC 多卡不设该上限，由各 worker 创建会话时按设备 `maxCodedExtent` 校验。单卡路径对超过 4096 的硬件 H.264 请求会改用 HEVC（NVENC 与 Vulkan H.264 均限 4096×4096，8K 需要 HEVC/AV1）。
 - **辅助卡失败**：worker 进程退出、心跳超时 30s、预检超时 60s、探针失败或派发写入失败，都会触发 `stop_auxiliary(index, reason)`：该卡的活动区间与未派发区间进入 `recovery` 队列交给任意健康设备补做；UI 仍保留全部设备名称。
 - **主卡失败**：协调器返回错误并终止任务，同时输出各 worker stderr 日志尾用于诊断。
 - **重做边界**：辅助卡已提交完成的块永远保留；失败时只重做未提交的活动块与未派发区间。切块时块长限制在约 2 秒工作量，使重做代价可控。
