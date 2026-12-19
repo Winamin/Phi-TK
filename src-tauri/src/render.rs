@@ -1483,13 +1483,18 @@ pub async fn main() -> Result<()> {
     // Reuse the AV1 session used by preview instead of depending on ffmpeg's
     // Vulkan AV1 implementation, which can emit invalid frame headers.
     let want_vulkan_av1 = params.config.video_codec == "av1" && params.config.encoder == "vulkan";
+    let want_vulkan_hevc = params.config.video_codec == "hevc"
+        && matches!(params.config.encoder.as_str(), "auto" | "vulkan");
     let want_vulkan_video = params.config.hardware_accel
         && (want_vulkan_av1
+            || want_vulkan_hevc
             || (params.config.video_codec == "h264"
                 && matches!(params.config.encoder.as_str(), "auto" | "vulkan")));
     let mut video_context = if want_vulkan_video {
         if want_vulkan_av1 {
             crate::vulkan_video::VideoContext::new_av1(vw, vh, qp, 16)
+        } else if want_vulkan_hevc {
+            crate::vulkan_video::VideoContext::new_hevc(vw, vh, qp, 16)
         } else {
             crate::vulkan_video::VideoContext::new(vw, vh, qp, 16)
         }
@@ -1498,7 +1503,14 @@ pub async fn main() -> Result<()> {
     };
     let vulkan_video = video_context.is_some();
     let vulkan_av1 = vulkan_video && want_vulkan_av1;
-    let vulkan_codec = if vulkan_av1 { "AV1" } else { "H.264" };
+    let vulkan_hevc = vulkan_video && want_vulkan_hevc;
+    let vulkan_codec = if vulkan_av1 {
+        "AV1"
+    } else if vulkan_hevc {
+        "H.265"
+    } else {
+        "H.264"
+    };
     if vulkan_av1 && is_cbr {
         let bitrate = parse_bitrate_bps(&params.config.bitrate)
             .filter(|bps| bps.is_finite() && *bps >= 1.0 && *bps <= u64::MAX as f64)
@@ -1549,9 +1561,9 @@ pub async fn main() -> Result<()> {
     let even_dims = vw % 2 == 0 && vh % 2 == 0;
     let rgba_frame_bytes = vw as u64 * vh as u64 * 4;
     let nv12_frame_bytes = vw as u64 * vh as u64 * 3 / 2;
-    // Vulkan H.264 encodes straight from offscreen frames and needs the same
-    // double-buffered YUV/MSAA targets as the ffmpeg NV12 readback path.
-    let vulkan_h264_offscreen = vulkan_video && !vulkan_av1 && even_dims;
+    // Vulkan H.264/HEVC encode straight from offscreen frames and need the
+    // same double-buffered YUV/MSAA targets as the ffmpeg NV12 readback path.
+    let vulkan_offscreen = vulkan_video && !vulkan_av1 && even_dims;
     let yuv_count = if even_dims && !vulkan_av1 { 2 } else { 1 };
     let yuvs: Vec<YuvTarget> = (0..yuv_count)
         .filter_map(|_| YuvTarget::new(vw, vh).ok())
@@ -1576,7 +1588,7 @@ pub async fn main() -> Result<()> {
         None
     };
     let nv12_mode = ffmpeg_nv12.is_some();
-    let offscreen_frames = nv12_mode || vulkan_h264_offscreen;
+    let offscreen_frames = nv12_mode || vulkan_offscreen;
     let mst_count = if offscreen_frames { 2 } else { 1 };
     let msts: Vec<Rc<MSRenderTarget>> = (0..mst_count)
         .map(|_| Rc::new(MSRenderTarget::new((vw, vh), config.sample_count)))
@@ -2028,7 +2040,13 @@ pub async fn main() -> Result<()> {
     };
     let mut input_args = String::new();
     if vulkan_video {
-        let input_format = if vulkan_av1 { "ivf" } else { "h264" };
+        let input_format = if vulkan_av1 {
+            "ivf"
+        } else if vulkan_hevc {
+            "hevc"
+        } else {
+            "h264"
+        };
         write!(&mut input_args, "-f {input_format} -r {fps} -i - -i")?;
     } else {
         let pix = if nv12_mode { "nv12" } else { "rgba" };
@@ -2125,8 +2143,9 @@ pub async fn main() -> Result<()> {
         "-c:v rawvideo -map 0:v:0 -f null".to_string()
     } else if vulkan_video {
         let duration = out_frames as f64 / fps.max(1) as f64;
+        let tag = if vulkan_hevc { " -tag:v hev1" } else { "" };
         format!(
-            "-c:a copy -c:v copy -map 0:v:0 -map 1:a:0 -t {duration:.6} -f {}",
+            "-c:a copy -c:v copy{tag} -map 0:v:0 -map 1:a:0 -t {duration:.6} -f {}",
             video_mux,
         )
     } else if is_vulkan_encoder {
@@ -2461,7 +2480,7 @@ pub async fn main() -> Result<()> {
             // NV12 readback and offscreen Vulkan H.264 both render into the
             // double-buffered MSAA/YUV targets, so the command-ring acquire
             // (and its fence wait) lives in one place for both.
-            if nv12_pipe.is_some() || (vulkan_h264_offscreen && vulkan_pipe.is_some()) {
+            if nv12_pipe.is_some() || (vulkan_offscreen && vulkan_pipe.is_some()) {
                 let context = miniquad_context().vulkan_context().unwrap();
                 let wait_start = Instant::now();
                 let frame_slot = context.begin_offscreen_frame();
