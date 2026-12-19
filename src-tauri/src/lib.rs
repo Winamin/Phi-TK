@@ -9,6 +9,7 @@ mod gpu_info;
 mod ipc;
 mod preview;
 mod av1_level;
+mod hevc_level;
 pub mod render;
 mod vulkan_encode;
 mod multi_gpu;

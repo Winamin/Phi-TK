@@ -250,7 +250,10 @@ struct ConstructionGuard<'a> {
     dpb_slots: Vec<DpbSlot>,
     /// `(buffer, memory)`; the memory is mapped once at allocation.
     bitstream: Option<(vk::Buffer, vk::DeviceMemory)>,
+    bitstream_ptr: *mut u8,
+    bitstream_capacity: u64,
     query_pool: vk::QueryPool,
+    async_slots: Vec<AsyncEncodeSlot>,
 }
 
 /// Everything `ConstructionGuard::disarm` hands to the finished encoder.
@@ -261,7 +264,10 @@ struct EncoderParts {
     dpb_slots: [DpbSlot; 2],
     bitstream_buffer: vk::Buffer,
     bitstream_memory: vk::DeviceMemory,
+    bitstream_ptr: *mut u8,
+    bitstream_capacity: u64,
     query_pool: vk::QueryPool,
+    async_slots: Vec<AsyncEncodeSlot>,
 }
 
 impl<'a> ConstructionGuard<'a> {
@@ -274,8 +280,113 @@ impl<'a> ConstructionGuard<'a> {
             session_memory: Vec::new(),
             dpb_slots: Vec::new(),
             bitstream: None,
+            bitstream_ptr: ptr::null_mut(),
+            bitstream_capacity: 0,
             query_pool: vk::QueryPool::null(),
+            async_slots: Vec::new(),
         }
+    }
+
+    /// Allocate the DPB images, bitstream buffers, feedback query pools and
+    /// per-in-flight async slots shared by every codec constructor.
+    #[allow(clippy::too_many_arguments)]
+    unsafe fn build_resources(
+        &mut self,
+        instance: &ash::Instance,
+        physical_device: vk::PhysicalDevice,
+        video_queue_family: u32,
+        width: u32,
+        height: u32,
+        format: vk::Format,
+        shared_dpb: bool,
+        profile: &vk::VideoProfileInfoKHR<'_>,
+        query_profile: &mut vk::VideoProfileInfoKHR<'_>,
+        bitstream_capacity: u64,
+        async_slot_count: usize,
+    ) -> Option<()> {
+        self.dpb_slots = unsafe {
+            allocate_dpb_slots(
+                self.device,
+                instance,
+                physical_device,
+                width,
+                height,
+                video_queue_family,
+                profile,
+                format,
+                shared_dpb,
+            )
+        }?;
+
+        let (bitstream_buffer, bitstream_memory, bitstream_ptr) = unsafe {
+            allocate_bitstream_buffer(
+                self.device,
+                instance,
+                physical_device,
+                bitstream_capacity,
+                profile,
+            )
+        }?;
+        self.bitstream = Some((bitstream_buffer, bitstream_memory));
+        self.bitstream_ptr = bitstream_ptr;
+        self.bitstream_capacity = bitstream_capacity;
+
+        self.query_pool =
+            unsafe { create_encode_query_pool(self.device, query_profile) }?;
+
+        for _ in 0..async_slot_count {
+            let Some((bitstream_buffer, bitstream_memory, bitstream_ptr)) = (unsafe {
+                allocate_bitstream_buffer(
+                    self.device,
+                    instance,
+                    physical_device,
+                    bitstream_capacity,
+                    profile,
+                )
+            }) else {
+                return None;
+            };
+            let Some(query_pool) =
+                (unsafe { create_encode_query_pool(self.device, query_profile) })
+            else {
+                unsafe {
+                    self.device.destroy_buffer(bitstream_buffer, None);
+                    self.device.free_memory(bitstream_memory, None);
+                }
+                return None;
+            };
+            let fence = match unsafe {
+                self.device.create_fence(
+                    &vk::FenceCreateInfo::default().flags(vk::FenceCreateFlags::SIGNALED),
+                    None,
+                )
+            } {
+                Ok(fence) => fence,
+                Err(e) => {
+                    eprintln!("[vulkan-encode] async fence create failed: {e:?}");
+                    unsafe {
+                        self.device.destroy_buffer(bitstream_buffer, None);
+                        self.device.free_memory(bitstream_memory, None);
+                        self.device.destroy_query_pool(query_pool, None);
+                    }
+                    return None;
+                }
+            };
+            self.async_slots.push(AsyncEncodeSlot {
+                command_buffer: vk::CommandBuffer::null(),
+                fence,
+                bitstream_buffer,
+                bitstream_memory,
+                bitstream_ptr,
+                bitstream_capacity,
+                query_pool,
+                in_flight: false,
+                frame_index: 0,
+                source_slot: 0,
+                is_idr: false,
+            });
+        }
+        Some(())
     }
 
     /// Construction succeeded: hand everything over.  Every field is reset
@@ -294,7 +405,10 @@ impl<'a> ConstructionGuard<'a> {
                 .unwrap_or_else(|_| unreachable!("disarm before DPB slots were built")),
             bitstream_buffer,
             bitstream_memory,
+            bitstream_ptr: self.bitstream_ptr,
+            bitstream_capacity: self.bitstream_capacity,
             query_pool: std::mem::take(&mut self.query_pool),
+            async_slots: std::mem::take(&mut self.async_slots),
         }
     }
 }
@@ -305,6 +419,7 @@ impl Drop for ConstructionGuard<'_> {
             if self.query_pool != vk::QueryPool::null() {
                 self.device.destroy_query_pool(self.query_pool, None);
             }
+            destroy_async_slots(self.device, &mut self.async_slots);
             if let Some((buffer, memory)) = self.bitstream.take() {
                 self.device.unmap_memory(memory);
                 self.device.free_memory(memory, None);
@@ -338,24 +453,64 @@ impl Drop for ConstructionGuard<'_> {
 // VulkanVideoEncoder
 // ===================================================================
 
-/// Result of recording one H.264 frame.
-enum H264EncodeResult {
+/// Result of recording one H.264/HEVC frame.
+enum EncodeResult {
     /// Synchronous path: the bitstream was read back immediately.
     Ready { bitstream: Vec<u8>, is_idr: bool },
     /// Asynchronous path: the frame is submitted and can be collected later.
     Submitted { slot: usize },
 }
 
+enum H26xRefInfo {
+    H264(StdVideoEncodeH264ReferenceInfo),
+    H265(StdVideoEncodeH265ReferenceInfo),
+}
+
+impl H26xRefInfo {
+    fn as_ptr(&self) -> *const std::ffi::c_void {
+        match self {
+            Self::H264(info) => (info as *const StdVideoEncodeH264ReferenceInfo).cast(),
+            Self::H265(info) => (info as *const StdVideoEncodeH265ReferenceInfo).cast(),
+        }
+    }
+}
+
+/// Layout-compatible stand-in for both `VkVideoEncodeH264DpbSlotInfoKHR`
+/// and `VkVideoEncodeH265DpbSlotInfoKHR` so the shared slot builder can
+/// attach either codec's reference info.
+#[repr(C)]
+struct RawDpbSlotInfo {
+    s_type: vk::StructureType,
+    p_next: *const std::ffi::c_void,
+    p_std_reference_info: *const std::ffi::c_void,
+}
+
+impl RawDpbSlotInfo {
+    fn new(codec: VulkanVideoCodec, info: *const std::ffi::c_void) -> Self {
+        let s_type = match codec {
+            VulkanVideoCodec::H264 => vk::StructureType::VIDEO_ENCODE_H264_DPB_SLOT_INFO_KHR,
+            VulkanVideoCodec::H265 => vk::StructureType::VIDEO_ENCODE_H265_DPB_SLOT_INFO_KHR,
+            VulkanVideoCodec::AV1 => unreachable!(),
+        };
+        Self {
+            s_type,
+            p_next: ptr::null(),
+            p_std_reference_info: info,
+        }
+    }
+}
+
 /// Codec type for the encoder (determines codec_flag and frame encoding path).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum VulkanVideoCodec {
     H264,
+    H265,
     AV1,
 }
 
-pub(crate) const H264_PROBE_FRAMES: u64 = 40;
+pub(crate) const PROBE_FRAMES: u64 = 40;
 
-pub(crate) fn h264_probe_color(frame: u64) -> [u8; 3] {
+pub(crate) fn probe_color(frame: u64) -> [u8; 3] {
     // Repeated pictures exercise reference reuse; changes exercise residuals.
     const COLORS: [[u8; 3]; 6] = [
         [255, 0, 0], [0, 255, 0], [0, 0, 255],
@@ -366,15 +521,25 @@ pub(crate) fn h264_probe_color(frame: u64) -> [u8; 3] {
 
 /// Decode the actual async path and check colors as well as frame count.
 /// A decoder can accept a structurally valid stream with corrupt DPB pixels.
-pub(crate) fn verify_h264_probe(
-    ffmpeg: &str, input: &std::path::Path, fps: u32, width: u32, height: u32,
+pub(crate) fn verify_probe(
+    ffmpeg: &str,
+    input: &std::path::Path,
+    fps: u32,
+    width: u32,
+    height: u32,
+    codec: VulkanVideoCodec,
 ) -> anyhow::Result<()> {
     use anyhow::{ensure, Context};
     use std::{process::Stdio, time::{Duration, Instant}};
+    let input_format = match codec {
+        VulkanVideoCodec::H264 => "h264",
+        VulkanVideoCodec::H265 => "hevc",
+        VulkanVideoCodec::AV1 => "ivf",
+    };
     let pixels = tempfile::NamedTempFile::new()?;
     let errors = tempfile::NamedTempFile::new()?;
     let mut child = crate::render::cmd_hidden(ffmpeg)
-        .args(["-v", "error", "-xerror", "-err_detect", "explode", "-f", "h264", "-r"])
+        .args(["-v", "error", "-xerror", "-err_detect", "explode", "-f", input_format, "-r"])
         .arg(fps.to_string()).arg("-i").arg(input)
         .arg("-vf").arg(format!("crop={width}:{height}:0:0,scale=2:2:flags=area"))
         .args(["-pix_fmt", "rgb24", "-f", "rawvideo", "pipe:1"])
@@ -391,10 +556,10 @@ pub(crate) fn verify_h264_probe(
     };
     ensure!(status.success(), "Vulkan bitstream decode test failed: {}", std::fs::read_to_string(errors.path())?);
     let pixels = std::fs::read(pixels.path())?;
-    ensure!(pixels.len() == H264_PROBE_FRAMES as usize * 12,
+    ensure!(pixels.len() == PROBE_FRAMES as usize * 12,
         "Vulkan probe frame count mismatch: {} decoded bytes", pixels.len());
     for (frame, colors) in pixels.chunks_exact(12).enumerate() {
-        let expected = h264_probe_color(frame as u64);
+        let expected = probe_color(frame as u64);
         ensure!(colors.chunks_exact(3).all(|pixel| pixel.iter().zip(expected)
             .all(|(&actual, expected)| actual.abs_diff(expected) <= 32)),
             "Vulkan probe color mismatch in frame {frame}: {colors:?}, expected {expected:?}");
@@ -426,6 +591,8 @@ pub(crate) struct VulkanVideoEncoder {
     idr_num: u32,
     force_idr: bool,
     qp: u8,
+    hevc_sao: bool,
+    hevc_init_qp: u8,
     av1_rate_control: Option<Av1RateControl>,
     av1_cbr_max_bitrate: u64,
     /// AV1 only: the order hint each decoder-side reference slot holds,
@@ -494,8 +661,32 @@ fn bitstream_capacity_for(width: u32, height: u32, is_444: bool) -> u64 {
     raw.max(BITSTREAM_CAPACITY_FLOOR)
 }
 
-/// Largest H.264 quantization parameter the spec defines for 8-bit luma.
+fn gcd(mut a: u32, mut b: u32) -> u32 {
+    while b != 0 {
+        let r = a % b;
+        a = b;
+        b = r;
+    }
+    a
+}
+
+fn lcm(a: u32, b: u32) -> u32 {
+    a / gcd(a, b) * b
+}
+
+fn align_up(value: u32, align: u32) -> u32 {
+    (value + align - 1) / align * align
+}
+
+fn align_up_u64(value: u64, align: u64) -> u64 {
+    (value + align - 1) / align * align
+}
+
+/// Largest quantization parameter the spec defines for 8-bit luma.
 const H264_MAX_QP: u8 = 51;
+const H265_MAX_QP: u8 = 51;
+
+const ASYNC_SLOT_COUNT: usize = 4;
 
 /// How long to wait for an encode submission to complete before giving up.
 ///
@@ -520,6 +711,120 @@ pub(crate) fn encode_fence_timeout_ns() -> u64 {
         }
     });
     *V
+}
+
+struct HevcParamSets {
+    vps: StdVideoH265VideoParameterSet,
+    sps: StdVideoH265SequenceParameterSet,
+    pps: StdVideoH265PictureParameterSet,
+    _ptl: Box<StdVideoH265ProfileTierLevel>,
+    _dpbm: Box<StdVideoH265DecPicBufMgr>,
+    _rps: Box<StdVideoH265ShortTermRefPicSet>,
+    _ltr: Box<StdVideoH265LongTermRefPicsSps>,
+    _vui: Box<StdVideoH265SequenceParameterSetVui>,
+}
+
+impl HevcParamSets {
+    #[allow(clippy::too_many_arguments)]
+    fn new(
+        coded_w: u32,
+        coded_h: u32,
+        conf_win_right: u32,
+        conf_win_bottom: u32,
+        qp: u8,
+        level_idc: StdVideoH265LevelIdc,
+        ctb_log2: u8,
+        min_cb_log2: u8,
+        min_tb_log2: u8,
+        max_tb_log2: u8,
+        sao_enabled: bool,
+        transform_skip: bool,
+    ) -> Self {
+        let mut ptl: Box<StdVideoH265ProfileTierLevel> =
+            Box::new(unsafe { std::mem::zeroed() });
+        ptl.flags.set_general_progressive_source_flag(1);
+        ptl.flags.set_general_frame_only_constraint_flag(1);
+        ptl.general_profile_idc = StdVideoH265ProfileIdc_STD_VIDEO_H265_PROFILE_IDC_MAIN;
+        ptl.general_level_idc = level_idc;
+
+        let mut dpbm: Box<StdVideoH265DecPicBufMgr> =
+            Box::new(unsafe { std::mem::zeroed() });
+        dpbm.max_dec_pic_buffering_minus1[0] = 1;
+
+        let rps: Box<StdVideoH265ShortTermRefPicSet> =
+            Box::new(unsafe { std::mem::zeroed() });
+        let ltr: Box<StdVideoH265LongTermRefPicsSps> =
+            Box::new(unsafe { std::mem::zeroed() });
+
+        let mut vui: Box<StdVideoH265SequenceParameterSetVui> =
+            Box::new(unsafe { std::mem::zeroed() });
+        vui.flags.set_aspect_ratio_info_present_flag(1);
+        vui.flags.set_video_signal_type_present_flag(1);
+        vui.flags.set_colour_description_present_flag(1);
+        vui.flags.set_chroma_loc_info_present_flag(1);
+        vui.aspect_ratio_idc =
+            StdVideoH265AspectRatioIdc_STD_VIDEO_H265_ASPECT_RATIO_IDC_SQUARE;
+        vui.video_format = 5;
+        vui.colour_primaries = 1;
+        vui.transfer_characteristics = 13;
+        vui.matrix_coeffs = 6;
+
+        let mut sps: StdVideoH265SequenceParameterSet = unsafe { std::mem::zeroed() };
+        sps.flags.set_sps_temporal_id_nesting_flag(1);
+        sps.flags
+            .set_conformance_window_flag((conf_win_right > 0 || conf_win_bottom > 0) as u32);
+        sps.flags.set_sps_sub_layer_ordering_info_present_flag(1);
+        sps.flags.set_amp_enabled_flag(1);
+        sps.flags
+            .set_sample_adaptive_offset_enabled_flag(sao_enabled as u32);
+        sps.flags.set_vui_parameters_present_flag(1);
+        sps.chroma_format_idc =
+            StdVideoH265ChromaFormatIdc_STD_VIDEO_H265_CHROMA_FORMAT_IDC_420;
+        sps.pic_width_in_luma_samples = coded_w;
+        sps.pic_height_in_luma_samples = coded_h;
+        sps.log2_max_pic_order_cnt_lsb_minus4 = 8;
+        sps.log2_min_luma_coding_block_size_minus3 = min_cb_log2 - 3;
+        sps.log2_diff_max_min_luma_coding_block_size = ctb_log2 - min_cb_log2;
+        sps.log2_min_luma_transform_block_size_minus2 = min_tb_log2 - 2;
+        sps.log2_diff_max_min_luma_transform_block_size = max_tb_log2 - min_tb_log2;
+        sps.max_transform_hierarchy_depth_inter = ctb_log2 - min_tb_log2;
+        sps.max_transform_hierarchy_depth_intra = ctb_log2 - min_tb_log2;
+        sps.pcm_sample_bit_depth_luma_minus1 = 7;
+        sps.pcm_sample_bit_depth_chroma_minus1 = 7;
+        sps.log2_min_pcm_luma_coding_block_size_minus3 = min_cb_log2 - 3;
+        sps.log2_diff_max_min_pcm_luma_coding_block_size = ctb_log2 - min_cb_log2;
+        sps.conf_win_right_offset = conf_win_right;
+        sps.conf_win_bottom_offset = conf_win_bottom;
+        sps.pProfileTierLevel = &*ptl;
+        sps.pDecPicBufMgr = &*dpbm;
+        sps.pShortTermRefPicSet = &*rps;
+        sps.pLongTermRefPicsSps = &*ltr;
+        sps.pSequenceParameterSetVui = &*vui;
+
+        let mut vps: StdVideoH265VideoParameterSet = unsafe { std::mem::zeroed() };
+        vps.flags.set_vps_temporal_id_nesting_flag(1);
+        vps.flags.set_vps_sub_layer_ordering_info_present_flag(1);
+        vps.pDecPicBufMgr = &*dpbm;
+        vps.pProfileTierLevel = &*ptl;
+
+        let mut pps: StdVideoH265PictureParameterSet = unsafe { std::mem::zeroed() };
+        pps.flags.set_cabac_init_present_flag(1);
+        pps.flags.set_transform_skip_enabled_flag(transform_skip as u32);
+        pps.flags.set_pps_loop_filter_across_slices_enabled_flag(1);
+        pps.flags.set_deblocking_filter_control_present_flag(1);
+        pps.init_qp_minus26 = qp as i8 - 26;
+
+        Self {
+            vps,
+            sps,
+            pps,
+            _ptl: ptl,
+            _dpbm: dpbm,
+            _rps: rps,
+            _ltr: ltr,
+            _vui: vui,
+        }
+    }
 }
 
 impl VulkanVideoEncoder {
@@ -835,39 +1140,7 @@ impl VulkanVideoEncoder {
         );
 
         // ---------------------------------------------------------------
-        // 6. DPB images (2x)
-        // ---------------------------------------------------------------
-        guard.dpb_slots = unsafe {
-            allocate_dpb_slots(
-                device,
-                instance,
-                physical_device,
-                width,
-                height,
-                video_queue_family,
-                &profile,
-                picture_format,
-                shared_dpb,
-            )
-        }?;
-
-        // ---------------------------------------------------------------
-        // 7. Bitstream buffer (host-visible, host-coherent)
-        // ---------------------------------------------------------------
-        let bitstream_capacity = bitstream_capacity_for(width, height, is_444);
-        let (bitstream_buffer, bitstream_memory, bitstream_ptr) = unsafe {
-            allocate_bitstream_buffer(
-                device,
-                instance,
-                physical_device,
-                bitstream_capacity,
-                &profile,
-            )
-        }?;
-        guard.bitstream = Some((bitstream_buffer, bitstream_memory));
-
-        // ---------------------------------------------------------------
-        // 8. Query pool (encode feedback)
+        // 6. DPB images, bitstream buffers, query pools, async slots
         // ---------------------------------------------------------------
         // The query pool must be created against the same profile as the
         // session — a 4:4:4 session paired with a hardcoded High/4:2:0 pool
@@ -888,69 +1161,22 @@ impl VulkanVideoEncoder {
             .luma_bit_depth(vk::VideoComponentBitDepthFlagsKHR::TYPE_8)
             .chroma_bit_depth(vk::VideoComponentBitDepthFlagsKHR::TYPE_8)
             .push_next(&mut h264_profile_for_qp);
-        guard.query_pool =
-            unsafe { create_encode_query_pool(device, &mut video_profile_for_query) }?;
-
-        // Independent submit resources for the asynchronous H.264 path.  With
-        // two slots the encoder can hold two frames in flight; the caller
-        // collects the oldest fence before submitting a third frame.
-        const ASYNC_SLOT_COUNT: usize = 4;
-        let mut async_slots: Vec<AsyncEncodeSlot> = Vec::with_capacity(ASYNC_SLOT_COUNT);
-        for _ in 0..ASYNC_SLOT_COUNT {
-            let Some((bitstream_buffer, bitstream_memory, bitstream_ptr)) = (unsafe {
-                allocate_bitstream_buffer(
-                    device,
-                    instance,
-                    physical_device,
-                    bitstream_capacity,
-                    &profile,
-                )
-            }) else {
-                unsafe { destroy_async_slots(device, &mut async_slots) };
-                return None;
-            };
-            let Some(query_pool) =
-                (unsafe { create_encode_query_pool(device, &mut video_profile_for_query) })
-            else {
-                unsafe {
-                    device.destroy_buffer(bitstream_buffer, None);
-                    device.free_memory(bitstream_memory, None);
-                    destroy_async_slots(device, &mut async_slots);
-                }
-                return None;
-            };
-            let fence = match unsafe {
-                device.create_fence(
-                    &vk::FenceCreateInfo::default().flags(vk::FenceCreateFlags::SIGNALED),
-                    None,
-                )
-            } {
-                Ok(fence) => fence,
-                Err(e) => {
-                    eprintln!("[vulkan-encode] async fence create failed: {e:?}");
-                    unsafe {
-                        device.destroy_buffer(bitstream_buffer, None);
-                        device.free_memory(bitstream_memory, None);
-                        device.destroy_query_pool(query_pool, None);
-                        destroy_async_slots(device, &mut async_slots);
-                    }
-                    return None;
-                }
-            };
-            async_slots.push(AsyncEncodeSlot {
-                command_buffer: vk::CommandBuffer::null(),
-                fence,
-                bitstream_buffer,
-                bitstream_memory,
-                bitstream_ptr,
+        let bitstream_capacity = bitstream_capacity_for(width, height, is_444);
+        unsafe {
+            guard.build_resources(
+                instance,
+                physical_device,
+                video_queue_family,
+                width,
+                height,
+                picture_format,
+                shared_dpb,
+                &profile,
+                &mut video_profile_for_query,
                 bitstream_capacity,
-                query_pool,
-                in_flight: false,
-                frame_index: 0,
-                source_slot: 0,
-                is_idr: false,
-            });
-        }
+                ASYNC_SLOT_COUNT,
+            )
+        }?;
 
         eprintln!(
             "[vulkan-encode] initialized H.264 encoder {width}x{height} qp={qp} level={level_idc}",
@@ -971,18 +1197,346 @@ impl VulkanVideoEncoder {
             cur_dpb_idx: 0,
             bitstream_buffer: parts.bitstream_buffer,
             bitstream_memory: parts.bitstream_memory,
-            bitstream_ptr,
-            bitstream_capacity,
+            bitstream_ptr: parts.bitstream_ptr,
+            bitstream_capacity: parts.bitstream_capacity,
             query_pool: parts.query_pool,
             frame_num: 0,
             idr_num: 0,
             force_idr: false,
             qp,
+            hevc_sao: false,
+            hevc_init_qp: 0,
             av1_rate_control: None,
             av1_cbr_max_bitrate: 0,
             params_bytes,
             poisoned: false,
-            async_slots,
+            async_slots: parts.async_slots,
+            async_pending: VecDeque::new(),
+        })
+    }
+
+    /// Create a Vulkan Video HEVC encoder (Main profile, 8-bit 4:2:0, I/P).
+    ///
+    /// Returns `None` if the device does not support HEVC encode or any
+    /// required step fails.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) unsafe fn try_new_hevc(
+        device: &ash::Device,
+        instance: &ash::Instance,
+        physical_device: vk::PhysicalDevice,
+        video_fns: &VideoFns,
+        video_queue_family: u32,
+        width: u32,
+        height: u32,
+        qp: u8,
+        is_444: bool,
+    ) -> Option<Self> {
+        if is_444 {
+            return None;
+        }
+        let profile_idc = StdVideoH265ProfileIdc_STD_VIDEO_H265_PROFILE_IDC_MAIN;
+        let mut h265_profile =
+            vk::VideoEncodeH265ProfileInfoKHR::default().std_profile_idc(profile_idc);
+        let profile = vk::VideoProfileInfoKHR::default()
+            .video_codec_operation(vk::VideoCodecOperationFlagsKHR::ENCODE_H265)
+            .chroma_subsampling(vk::VideoChromaSubsamplingFlagsKHR::TYPE_420)
+            .luma_bit_depth(vk::VideoComponentBitDepthFlagsKHR::TYPE_8)
+            .chroma_bit_depth(vk::VideoComponentBitDepthFlagsKHR::TYPE_8)
+            .push_next(&mut h265_profile);
+
+        let mut h265_caps = vk::VideoEncodeH265CapabilitiesKHR::default();
+        let mut encode_caps = vk::VideoEncodeCapabilitiesKHR::default();
+        let mut caps = vk::VideoCapabilitiesKHR::default()
+            .push_next(&mut encode_caps)
+            .push_next(&mut h265_caps);
+
+        let res = unsafe {
+            (video_fns.get_physical_device_video_capabilities)(physical_device, &profile, &mut caps)
+        };
+        if res != vk::Result::SUCCESS {
+            eprintln!("[vulkan-encode] H.265 vkGetPhysicalDeviceVideoCapabilitiesKHR failed: {res:?}");
+            return None;
+        }
+
+        let std_header_version = caps.std_header_version;
+        let min_coded_w = caps.min_coded_extent.width;
+        let min_coded_h = caps.min_coded_extent.height;
+        let max_coded_w = caps.max_coded_extent.width;
+        let max_coded_h = caps.max_coded_extent.height;
+        let max_dpb = caps.max_dpb_slots;
+        let max_active = caps.max_active_reference_pictures;
+        let bitstream_align = caps.min_bitstream_buffer_size_alignment.max(1);
+        let shared_dpb = !caps.flags.contains(vk::VideoCapabilityFlagsKHR::SEPARATE_REFERENCE_IMAGES);
+        let _ = caps;
+
+        if !encode_caps
+            .supported_encode_feedback_flags
+            .contains(vk::VideoEncodeFeedbackFlagsKHR::BITSTREAM_BYTES_WRITTEN)
+        {
+            eprintln!("[vulkan-encode] H.265: driver does not support bitstream bytes written feedback");
+            return None;
+        }
+        let granularity = encode_caps.encode_input_picture_granularity;
+        let ctb_sizes = h265_caps.ctb_sizes;
+        let transform_block_sizes = h265_caps.transform_block_sizes;
+        let std_syntax = h265_caps.std_syntax_flags;
+        let max_level_idc = h265_caps.max_level_idc;
+
+        let ctb_log2: u8 = if ctb_sizes.contains(vk::VideoEncodeH265CtbSizeFlagsKHR::TYPE_64) {
+            6
+        } else if ctb_sizes.contains(vk::VideoEncodeH265CtbSizeFlagsKHR::TYPE_32) {
+            5
+        } else if ctb_sizes.contains(vk::VideoEncodeH265CtbSizeFlagsKHR::TYPE_16) {
+            4
+        } else {
+            eprintln!("[vulkan-encode] H.265: driver advertises no CTB sizes");
+            return None;
+        };
+        // 16x16 minimum CU on CTB >= 32: 8x8 is an order of magnitude slower
+        // on some implementations.
+        let min_cb_log2: u8 = if ctb_log2 >= 5 { 4 } else { 3 };
+        let min_tb_log2: u8 = if transform_block_sizes
+            .contains(vk::VideoEncodeH265TransformBlockSizeFlagsKHR::TYPE_4)
+        {
+            2
+        } else if transform_block_sizes
+            .contains(vk::VideoEncodeH265TransformBlockSizeFlagsKHR::TYPE_8)
+        {
+            3
+        } else if transform_block_sizes
+            .contains(vk::VideoEncodeH265TransformBlockSizeFlagsKHR::TYPE_16)
+        {
+            4
+        } else if transform_block_sizes
+            .contains(vk::VideoEncodeH265TransformBlockSizeFlagsKHR::TYPE_32)
+        {
+            5
+        } else {
+            2
+        };
+        let max_tb_log2: u8 = if transform_block_sizes
+            .contains(vk::VideoEncodeH265TransformBlockSizeFlagsKHR::TYPE_32)
+        {
+            5
+        } else if transform_block_sizes
+            .contains(vk::VideoEncodeH265TransformBlockSizeFlagsKHR::TYPE_16)
+        {
+            4
+        } else if transform_block_sizes
+            .contains(vk::VideoEncodeH265TransformBlockSizeFlagsKHR::TYPE_8)
+        {
+            3
+        } else if transform_block_sizes
+            .contains(vk::VideoEncodeH265TransformBlockSizeFlagsKHR::TYPE_4)
+        {
+            2
+        } else {
+            5
+        };
+        let max_tb_log2 = max_tb_log2.min(ctb_log2.min(5));
+        let min_tb_log2 = min_tb_log2.min(max_tb_log2);
+
+        let min_cb_size = 1u32 << min_cb_log2;
+        let align_w = lcm(min_cb_size, granularity.width.max(1));
+        let align_h = lcm(min_cb_size, granularity.height.max(1));
+        let coded_w = align_up(width, align_w);
+        let coded_h = align_up(height, align_h);
+
+        if coded_w < min_coded_w
+            || coded_h < min_coded_h
+            || coded_w > max_coded_w
+            || coded_h > max_coded_h
+        {
+            eprintln!(
+                "[vulkan-encode] H.265 coded extent {coded_w}x{coded_h} outside {min_coded_w}x{min_coded_h}..{max_coded_w}x{max_coded_h}",
+            );
+            return None;
+        }
+        if max_dpb < 2 || max_active < 1 {
+            eprintln!(
+                "[vulkan-encode] H.265: insufficient DPB capabilities ({max_dpb} slots, {max_active} active)",
+            );
+            return None;
+        }
+
+        let level_idc = crate::hevc_level::hevc_level_idx(coded_w, coded_h).min(max_level_idc);
+        eprintln!(
+            "[vulkan-encode] H.265 caps: coded={min_coded_w}x{min_coded_h}..{max_coded_w}x{max_coded_h}, max_dpb={max_dpb}, max_level={max_level_idc}, level={level_idc}, ctb={ctb_log2}, tb={min_tb_log2}..{max_tb_log2}, std_syntax={:#x}",
+            std_syntax.as_raw(),
+        );
+
+        let mut h265_session_create = vk::VideoEncodeH265SessionCreateInfoKHR::default()
+            .use_max_level_idc(true)
+            .max_level_idc(level_idc);
+        let picture_format = vk::Format::G8_B8R8_2PLANE_420_UNORM;
+        let coded_extent = vk::Extent2D {
+            width: coded_w,
+            height: coded_h,
+        };
+        let session_create = vk::VideoSessionCreateInfoKHR::default()
+            .queue_family_index(video_queue_family)
+            .video_profile(&profile)
+            .picture_format(picture_format)
+            .max_coded_extent(coded_extent)
+            .reference_picture_format(picture_format)
+            .max_dpb_slots(2)
+            .max_active_reference_pictures(1)
+            .std_header_version(&std_header_version)
+            .push_next(&mut h265_session_create);
+
+        let mut video_session = vk::VideoSessionKHR::null();
+        let res = unsafe {
+            (video_fns.create_video_session)(
+                device.handle(),
+                &session_create,
+                ptr::null(),
+                &mut video_session,
+            )
+        };
+        if res != vk::Result::SUCCESS {
+            eprintln!("[vulkan-encode] H.265 vkCreateVideoSessionKHR failed: {res:?}");
+            return None;
+        }
+
+        let mut guard = ConstructionGuard::new(device, video_fns);
+        guard.video_session = video_session;
+
+        guard.session_memory = unsafe {
+            bind_session_memory(device, video_fns, video_session, physical_device, instance)
+        }?;
+
+        let conf_win_right = (coded_w - width) / 2;
+        let conf_win_bottom = (coded_h - height) / 2;
+        let sao_enabled = std_syntax
+            .contains(vk::VideoEncodeH265StdFlagsKHR::SAMPLE_ADAPTIVE_OFFSET_ENABLED_FLAG_SET);
+        let transform_skip = std_syntax
+            .contains(vk::VideoEncodeH265StdFlagsKHR::TRANSFORM_SKIP_ENABLED_FLAG_SET);
+        let init_qp = qp.min(H265_MAX_QP);
+        let param_sets = HevcParamSets::new(
+            coded_w,
+            coded_h,
+            conf_win_right,
+            conf_win_bottom,
+            init_qp,
+            level_idc,
+            ctb_log2,
+            min_cb_log2,
+            min_tb_log2,
+            max_tb_log2,
+            sao_enabled,
+            transform_skip,
+        );
+        let (vps, sps, pps) = (&param_sets.vps, &param_sets.sps, &param_sets.pps);
+
+        let add_info = vk::VideoEncodeH265SessionParametersAddInfoKHR::default()
+            .std_vp_ss(std::slice::from_ref(vps))
+            .std_sp_ss(std::slice::from_ref(sps))
+            .std_pp_ss(std::slice::from_ref(pps));
+        let mut h265_params_create =
+            vk::VideoEncodeH265SessionParametersCreateInfoKHR::default()
+                .max_std_vps_count(1)
+                .max_std_sps_count(1)
+                .max_std_pps_count(1)
+                .parameters_add_info(&add_info);
+        let params_create = vk::VideoSessionParametersCreateInfoKHR::default()
+            .video_session(video_session)
+            .push_next(&mut h265_params_create);
+
+        let mut session_params = vk::VideoSessionParametersKHR::null();
+        let res = unsafe {
+            (video_fns.create_video_session_parameters)(
+                device.handle(),
+                &params_create,
+                ptr::null(),
+                &mut session_params,
+            )
+        };
+        if res != vk::Result::SUCCESS {
+            eprintln!("[vulkan-encode] H.265 vkCreateVideoSessionParametersKHR failed: {res:?}");
+            return None;
+        }
+        guard.session_params = session_params;
+
+        let mut h265_get = vk::VideoEncodeH265SessionParametersGetInfoKHR::default()
+            .write_std_vps(true)
+            .write_std_sps(true)
+            .write_std_pps(true)
+            .std_vps_id(0)
+            .std_sps_id(0)
+            .std_pps_id(0);
+        let params_bytes = unsafe {
+            get_encoded_session_parameters(device, video_fns, session_params, &mut h265_get)
+        };
+        let params_bytes = params_bytes.unwrap_or_else(|| {
+            eprintln!(
+                "[vulkan-encode] driver could not serialize H.265 parameter sets; serializing them app-side",
+            );
+            hevc_parameter_sets(vps, sps, pps)
+        });
+        eprintln!(
+            "[vulkan-encode] H.265 parameter sets: {} bytes",
+            params_bytes.len(),
+        );
+
+        let mut h265_profile_for_qp =
+            vk::VideoEncodeH265ProfileInfoKHR::default().std_profile_idc(profile_idc);
+        let mut video_profile_for_query = vk::VideoProfileInfoKHR::default()
+            .video_codec_operation(vk::VideoCodecOperationFlagsKHR::ENCODE_H265)
+            .chroma_subsampling(vk::VideoChromaSubsamplingFlagsKHR::TYPE_420)
+            .luma_bit_depth(vk::VideoComponentBitDepthFlagsKHR::TYPE_8)
+            .chroma_bit_depth(vk::VideoComponentBitDepthFlagsKHR::TYPE_8)
+            .push_next(&mut h265_profile_for_qp);
+        let bitstream_capacity =
+            align_up_u64(bitstream_capacity_for(coded_w, coded_h, false), bitstream_align);
+        unsafe {
+            guard.build_resources(
+                instance,
+                physical_device,
+                video_queue_family,
+                coded_w,
+                coded_h,
+                picture_format,
+                shared_dpb,
+                &profile,
+                &mut video_profile_for_query,
+                bitstream_capacity,
+                ASYNC_SLOT_COUNT,
+            )
+        }?;
+
+        eprintln!(
+            "[vulkan-encode] initialized H.265 encoder {coded_w}x{coded_h} (source {width}x{height}) qp={qp} level={level_idc}",
+        );
+
+        let parts = guard.disarm();
+        Some(Self {
+            width: coded_w,
+            height: coded_h,
+            src_width: width,
+            src_height: height,
+            ref_order_hints: [0; 8],
+            codec: VulkanVideoCodec::H265,
+            video_session: parts.video_session,
+            session_params: parts.session_params,
+            session_memory: parts.session_memory,
+            dpb_slots: parts.dpb_slots,
+            cur_dpb_idx: 0,
+            bitstream_buffer: parts.bitstream_buffer,
+            bitstream_memory: parts.bitstream_memory,
+            bitstream_ptr: parts.bitstream_ptr,
+            bitstream_capacity: parts.bitstream_capacity,
+            query_pool: parts.query_pool,
+            frame_num: 0,
+            idr_num: 0,
+            force_idr: false,
+            qp,
+            hevc_sao: sao_enabled,
+            hevc_init_qp: init_qp,
+            av1_rate_control: None,
+            av1_cbr_max_bitrate: 0,
+            params_bytes,
+            poisoned: false,
+            async_slots: parts.async_slots,
             async_pending: VecDeque::new(),
         })
     }
@@ -1036,12 +1590,18 @@ impl VulkanVideoEncoder {
     }
 
     /// Codec flag matching `SURFACE_FRAME_CODEC_*` constants.
-    /// H.264 = 0x00, AV1 = 0x02.
+    /// H.264 = 0x00, HEVC = 0x01, AV1 = 0x02.
     pub(crate) fn codec_flag(&self) -> u8 {
         match self.codec {
             VulkanVideoCodec::H264 => 0x00, // SURFACE_FRAME_CODEC_H264
+            VulkanVideoCodec::H265 => 0x01, // SURFACE_FRAME_CODEC_HEVC
             VulkanVideoCodec::AV1 => 0x02,  // SURFACE_FRAME_CODEC_AV1
         }
+    }
+
+    /// Coded (aligned) dimensions the session was built for.
+    pub(crate) fn coded_dimensions(&self) -> (u32, u32) {
+        (self.width, self.height)
     }
 
     /// Encode one NV12 frame.
@@ -1076,8 +1636,8 @@ impl VulkanVideoEncoder {
             return None;
         }
         match self.codec {
-            VulkanVideoCodec::H264 => unsafe {
-                match self.encode_h264(
+            VulkanVideoCodec::H264 | VulkanVideoCodec::H265 => unsafe {
+                match self.encode_h26x(
                     device,
                     video_fns,
                     encode_queue,
@@ -1090,8 +1650,8 @@ impl VulkanVideoEncoder {
                     0,
                     vk::Semaphore::null(),
                 )? {
-                    H264EncodeResult::Ready { bitstream, is_idr } => Some((bitstream, is_idr)),
-                    H264EncodeResult::Submitted { .. } => None,
+                    EncodeResult::Ready { bitstream, is_idr } => Some((bitstream, is_idr)),
+                    EncodeResult::Submitted { .. } => None,
                 }
             },
             VulkanVideoCodec::AV1 => unsafe {
@@ -1268,7 +1828,7 @@ impl VulkanVideoEncoder {
     /// Close and submit one frame without waiting for it.
     ///
     /// The caller collects the bitstream later through
-    /// [`Self::collect_h264_async`]; that is where the fence is waited and the
+    /// [`Self::collect_async`]; that is where the fence is waited and the
     /// query/bitstream are read.
     unsafe fn finish_encode_async(
         &mut self,
@@ -1317,13 +1877,13 @@ impl VulkanVideoEncoder {
         Some(())
     }
 
-    /// Submit one H.264 frame without waiting for the encode fence.
+    /// Submit one H.264/HEVC frame without waiting for the encode fence.
     ///
     /// `source_slot` is the caller's NV12 source-image slot; it is returned by
-    /// [`Self::collect_h264_async`] so the caller does not reuse the source
+    /// [`Self::collect_async`] so the caller does not reuse the source
     /// image while the GPU can still read it.
     #[allow(clippy::too_many_arguments)]
-    pub(crate) unsafe fn submit_h264_async(
+    pub(crate) unsafe fn submit_async(
         &mut self,
         device: &ash::Device,
         video_fns: &VideoFns,
@@ -1335,12 +1895,13 @@ impl VulkanVideoEncoder {
         force_keyframe: bool,
         wait_semaphore: vk::Semaphore,
     ) -> Option<()> {
-        if self.poisoned || self.codec != VulkanVideoCodec::H264 {
+        if self.poisoned || !matches!(self.codec, VulkanVideoCodec::H264 | VulkanVideoCodec::H265)
+        {
             return None;
         }
         let slot_idx = self.async_slots.iter().position(|slot| !slot.in_flight)?;
         match unsafe {
-            self.encode_h264(
+            self.encode_h26x(
                 device,
                 video_fns,
                 encode_queue,
@@ -1354,14 +1915,14 @@ impl VulkanVideoEncoder {
                 wait_semaphore,
             )?
         } {
-            H264EncodeResult::Submitted { .. } => Some(()),
-            H264EncodeResult::Ready { .. } => None,
+            EncodeResult::Submitted { .. } => Some(()),
+            EncodeResult::Ready { .. } => None,
         }
     }
 
     /// Wait for and return the oldest submitted frame:
     /// `(frame index, bitstream, source image slot)`.
-    pub(crate) unsafe fn collect_h264_async(
+    pub(crate) unsafe fn collect_async(
         &mut self,
         device: &ash::Device,
     ) -> Option<(u64, Vec<u8>, usize)> {
@@ -1434,9 +1995,11 @@ impl VulkanVideoEncoder {
         self.async_pending.len()
     }
 
-    /// H.264 encode path.
+    /// H.264/HEVC encode path.  Both codecs share the I/P prediction
+    /// structure, DPB layout, rate-control reset and async submit/finish
+    /// path; only the standard picture/slice structures differ.
     #[allow(clippy::too_many_arguments, dead_code)]
-    unsafe fn encode_h264(
+    unsafe fn encode_h26x(
         &mut self,
         device: &ash::Device,
         video_fns: &VideoFns,
@@ -1449,27 +2012,28 @@ impl VulkanVideoEncoder {
         async_source_slot: usize,
         frame_index: u64,
         wait_semaphore: vk::Semaphore,
-    ) -> Option<H264EncodeResult> {
+    ) -> Option<EncodeResult> {
         let is_idr = self.force_idr || force_keyframe || self.frame_num == 0;
         if is_idr {
             self.force_idr = false;
-            // An IDR restarts the GOP and the spec pins its frame_num at 0.
-            // Resetting only after the encode sent a mid-stream IDR out with
-            // the stale value, and every P frame after it then read as a
-            // frame_num gap — decoders inferred phantom references until
-            // their DPB accounting overflowed max_num_ref_frames on every
-            // frame.
             self.frame_num = 0;
         }
 
-        // The SPS declares log2_max_frame_num_minus4 = 0: frame_num is four
-        // wire bits, interpreted modulo 16.  `self.frame_num` counts the
-        // whole GOP, so reduce it before it reaches any std struct — the
-        // spec range for these fields is [0, MaxFrameNum), and values past
-        // it only worked because the driver masked them on our behalf.
+        // The H.264 SPS declares log2_max_frame_num_minus4 = 0: frame_num is
+        // four wire bits, interpreted modulo 16.
         const MAX_FRAME_NUM: u32 = 16;
         let frame_num = self.frame_num % MAX_FRAME_NUM;
         let prev_frame_num = self.frame_num.wrapping_sub(1) % MAX_FRAME_NUM;
+        let poc: i32 = match self.codec {
+            VulkanVideoCodec::H264 => (self.frame_num * 2) as i32,
+            VulkanVideoCodec::H265 => self.frame_num as i32,
+            VulkanVideoCodec::AV1 => unreachable!(),
+        };
+        let prev_poc: i32 = match self.codec {
+            VulkanVideoCodec::H264 => (self.frame_num.wrapping_sub(1) * 2) as i32,
+            VulkanVideoCodec::H265 => self.frame_num.wrapping_sub(1) as i32,
+            VulkanVideoCodec::AV1 => unreachable!(),
+        };
 
         let (cb, query_pool, dst_buffer, dst_capacity) = if let Some(slot_idx) = async_slot {
             let cb = self.begin_async_encode_cb(device, encode_cmd_pool, slot_idx)?;
@@ -1516,17 +2080,32 @@ impl VulkanVideoEncoder {
         let ref_dpb_idx = 1 - self.cur_dpb_idx;
 
         // Reference info for the reconstructed (setup) picture.
-        let mut setup_ref_info: StdVideoEncodeH264ReferenceInfo = unsafe { std::mem::zeroed() };
-        setup_ref_info.FrameNum = frame_num;
-        setup_ref_info.PicOrderCnt = (self.frame_num * 2) as i32;
-        setup_ref_info.primary_pic_type = if is_idr {
-            StdVideoH264PictureType_STD_VIDEO_H264_PICTURE_TYPE_IDR
-        } else {
-            StdVideoH264PictureType_STD_VIDEO_H264_PICTURE_TYPE_P
+        let setup_ref_info = match self.codec {
+            VulkanVideoCodec::H264 => {
+                let mut info: StdVideoEncodeH264ReferenceInfo = unsafe { std::mem::zeroed() };
+                info.FrameNum = frame_num;
+                info.PicOrderCnt = poc;
+                info.primary_pic_type = if is_idr {
+                    StdVideoH264PictureType_STD_VIDEO_H264_PICTURE_TYPE_IDR
+                } else {
+                    StdVideoH264PictureType_STD_VIDEO_H264_PICTURE_TYPE_P
+                };
+                H26xRefInfo::H264(info)
+            }
+            VulkanVideoCodec::H265 => {
+                let mut info: StdVideoEncodeH265ReferenceInfo = unsafe { std::mem::zeroed() };
+                info.pic_type = if is_idr {
+                    StdVideoH265PictureType_STD_VIDEO_H265_PICTURE_TYPE_IDR
+                } else {
+                    StdVideoH265PictureType_STD_VIDEO_H265_PICTURE_TYPE_P
+                };
+                info.PicOrderCntVal = poc;
+                info.TemporalId = 0;
+                H26xRefInfo::H265(info)
+            }
+            VulkanVideoCodec::AV1 => unreachable!(),
         };
-
-        let mut setup_dpb_info =
-            vk::VideoEncodeH264DpbSlotInfoKHR::default().std_reference_info(&setup_ref_info);
+        let mut setup_dpb_info = RawDpbSlotInfo::new(self.codec, setup_ref_info.as_ptr());
 
         let setup_picture_resource = vk::VideoPictureResourceInfoKHR::default()
             .coded_offset(vk::Offset2D { x: 0, y: 0 })
@@ -1537,47 +2116,72 @@ impl VulkanVideoEncoder {
             .base_array_layer(self.dpb_slots[setup_dpb_idx].layer)
             .image_view_binding(self.dpb_slots[setup_dpb_idx].view);
 
-        let setup_slot = vk::VideoReferenceSlotInfoKHR::default()
+        let mut setup_slot = vk::VideoReferenceSlotInfoKHR::default()
             .slot_index(setup_dpb_idx as i32)
-            .picture_resource(&setup_picture_resource)
-            .push_next(&mut setup_dpb_info);
+            .picture_resource(&setup_picture_resource);
+        unsafe { push_next_raw(&mut setup_slot, &mut setup_dpb_info as *mut RawDpbSlotInfo) };
 
-        // Reference slot for the previous frame (P-frame reference).
-        let mut ref_ref_info: StdVideoEncodeH264ReferenceInfo = unsafe { std::mem::zeroed() };
-        let ref_picture_resource;
-        let mut ref_dpb_info;
-        let ref_slot;
-
-        let mut begin_ref_slots: Vec<vk::VideoReferenceSlotInfoKHR<'_>> = Vec::new();
         // Bind the reconstruction resource without claiming it already holds
         // the picture that this command is about to encode.
-        begin_ref_slots.push(vk::VideoReferenceSlotInfoKHR::default()
-            .slot_index(-1).picture_resource(&setup_picture_resource));
+        let mut begin_setup_slot = vk::VideoReferenceSlotInfoKHR::default()
+            .slot_index(-1).picture_resource(&setup_picture_resource);
+        if self.codec == VulkanVideoCodec::H265 {
+            unsafe { push_next_raw(&mut begin_setup_slot, &mut setup_dpb_info as *mut RawDpbSlotInfo) };
+        }
 
-        if !is_idr {
-            ref_ref_info.FrameNum = prev_frame_num;
-            ref_ref_info.PicOrderCnt = (self.frame_num.wrapping_sub(1) * 2) as i32;
-            ref_ref_info.primary_pic_type = if self.frame_num == 1 {
-                StdVideoH264PictureType_STD_VIDEO_H264_PICTURE_TYPE_IDR
-            } else { StdVideoH264PictureType_STD_VIDEO_H264_PICTURE_TYPE_P };
-
-            ref_dpb_info =
-                vk::VideoEncodeH264DpbSlotInfoKHR::default().std_reference_info(&ref_ref_info);
-
-            ref_picture_resource = vk::VideoPictureResourceInfoKHR::default()
+        // Reference slot for the previous frame (P-frame reference).
+        let ref_ref_info: Option<H26xRefInfo> = if is_idr {
+            None
+        } else {
+            Some(match self.codec {
+                VulkanVideoCodec::H264 => {
+                    let mut info: StdVideoEncodeH264ReferenceInfo =
+                        unsafe { std::mem::zeroed() };
+                    info.FrameNum = prev_frame_num;
+                    info.PicOrderCnt = prev_poc;
+                    info.primary_pic_type = if self.frame_num == 1 {
+                        StdVideoH264PictureType_STD_VIDEO_H264_PICTURE_TYPE_IDR
+                    } else {
+                        StdVideoH264PictureType_STD_VIDEO_H264_PICTURE_TYPE_P
+                    };
+                    H26xRefInfo::H264(info)
+                }
+                VulkanVideoCodec::H265 => {
+                    let mut info: StdVideoEncodeH265ReferenceInfo =
+                        unsafe { std::mem::zeroed() };
+                    info.pic_type = if self.frame_num == 1 {
+                        StdVideoH265PictureType_STD_VIDEO_H265_PICTURE_TYPE_IDR
+                    } else {
+                        StdVideoH265PictureType_STD_VIDEO_H265_PICTURE_TYPE_P
+                    };
+                    info.PicOrderCntVal = prev_poc;
+                    info.TemporalId = 0;
+                    H26xRefInfo::H265(info)
+                }
+                VulkanVideoCodec::AV1 => unreachable!(),
+            })
+        };
+        let mut ref_dpb_info = ref_ref_info
+            .as_ref()
+            .map(|info| RawDpbSlotInfo::new(self.codec, info.as_ptr()));
+        let ref_picture_resource = ref_dpb_info.as_ref().map(|_| {
+            vk::VideoPictureResourceInfoKHR::default()
                 .coded_offset(vk::Offset2D { x: 0, y: 0 })
                 .coded_extent(vk::Extent2D {
                     width: self.width,
                     height: self.height,
                 })
                 .base_array_layer(self.dpb_slots[ref_dpb_idx].layer)
-                .image_view_binding(self.dpb_slots[ref_dpb_idx].view);
+                .image_view_binding(self.dpb_slots[ref_dpb_idx].view)
+        });
 
-            ref_slot = vk::VideoReferenceSlotInfoKHR::default()
+        let mut begin_ref_slots: Vec<vk::VideoReferenceSlotInfoKHR<'_>> = Vec::with_capacity(2);
+        begin_ref_slots.push(begin_setup_slot);
+        if let (Some(resource), Some(dpb_info)) = (&ref_picture_resource, ref_dpb_info.as_mut()) {
+            let mut ref_slot = vk::VideoReferenceSlotInfoKHR::default()
                 .slot_index(ref_dpb_idx as i32)
-                .picture_resource(&ref_picture_resource)
-                .push_next(&mut ref_dpb_info);
-
+                .picture_resource(resource);
+            unsafe { push_next_raw(&mut ref_slot, dpb_info as *mut RawDpbSlotInfo) };
             begin_ref_slots.push(ref_slot);
         }
 
@@ -1605,58 +2209,6 @@ impl VulkanVideoEncoder {
             unsafe { (video_fns.cmd_control_video_coding)(cb, &control_info) };
         }
 
-        // ---------------------------------------------------------------
-        // Fill H.264 encode picture info
-        // ---------------------------------------------------------------
-        let mut pic_flags: StdVideoEncodeH264PictureInfoFlags = unsafe { std::mem::zeroed() };
-        if is_idr {
-            pic_flags.set_IdrPicFlag(1);
-        }
-        pic_flags.set_is_reference(1);
-
-        // Reference lists for P-frames.
-        let mut ref_lists: StdVideoEncodeH264ReferenceListsInfo = unsafe { std::mem::zeroed() };
-        // Fill RefPicList0 with STD_VIDEO_H264_NO_REFERENCE_PICTURE (0xFF).
-        ref_lists.RefPicList0 = [0xFF; 32];
-        ref_lists.RefPicList1 = [0xFF; 32];
-        if !is_idr {
-            ref_lists.num_ref_idx_l0_active_minus1 = 0;
-            ref_lists.RefPicList0[0] = ref_dpb_idx as u8;
-        }
-
-        let mut std_pic_info: StdVideoEncodeH264PictureInfo = unsafe { std::mem::zeroed() };
-        std_pic_info.flags = pic_flags;
-        std_pic_info.seq_parameter_set_id = 0;
-        std_pic_info.pic_parameter_set_id = 0;
-        std_pic_info.idr_pic_id = if is_idr { self.idr_num as u16 } else { 0 };
-        std_pic_info.primary_pic_type = if is_idr {
-            StdVideoH264PictureType_STD_VIDEO_H264_PICTURE_TYPE_IDR
-        } else {
-            StdVideoH264PictureType_STD_VIDEO_H264_PICTURE_TYPE_P
-        };
-        std_pic_info.frame_num = frame_num;
-        std_pic_info.PicOrderCnt = (self.frame_num * 2) as i32;
-        std_pic_info.pRefLists = if is_idr { ptr::null() } else { &ref_lists };
-
-        // Slice header.
-        let mut slice_hdr: StdVideoEncodeH264SliceHeader = unsafe { std::mem::zeroed() };
-        slice_hdr.slice_type = if is_idr {
-            StdVideoH264SliceType_STD_VIDEO_H264_SLICE_TYPE_I
-        } else {
-            StdVideoH264SliceType_STD_VIDEO_H264_SLICE_TYPE_P
-        };
-        slice_hdr.cabac_init_idc = StdVideoH264CabacInitIdc_STD_VIDEO_H264_CABAC_INIT_IDC_0;
-        slice_hdr.disable_deblocking_filter_idc = StdVideoH264DisableDeblockingFilterIdc_STD_VIDEO_H264_DISABLE_DEBLOCKING_FILTER_IDC_DISABLED;
-
-        let nalu_slice = vk::VideoEncodeH264NaluSliceInfoKHR::default()
-            .constant_qp(self.qp as i32)
-            .std_slice_header(&slice_hdr);
-
-        let mut h264_pic_info = vk::VideoEncodeH264PictureInfoKHR::default()
-            .nalu_slice_entries(std::slice::from_ref(&nalu_slice))
-            .std_picture_info(&std_pic_info)
-            .generate_prefix_nalu(false);
-
         // Source picture resource (the NV12 input).
         let src_picture_resource = vk::VideoPictureResourceInfoKHR::default()
             .coded_offset(vk::Offset2D { x: 0, y: 0 })
@@ -1668,32 +2220,152 @@ impl VulkanVideoEncoder {
             .image_view_binding(nv12_image_view);
 
         // Encode feedback (the encoded byte count) is collected with an
-        // ordinary begin/end query around the encode command.
-        //
-        // This used to chain `VkVideoInlineQueryInfoKHR` into the encode
-        // instead, which is only legal with `VK_KHR_video_maintenance1` —
-        // an extension this device never enables and never even probes for.
-        // Drivers that ignore the unrecognised pNext simply never wrote the
-        // query, and the `get_query_pool_results(WAIT)` below then blocked
-        // the compositor thread forever: the Wayland socket stopped being
-        // serviced and clients died with VK_ERROR_SURFACE_LOST_KHR.  An
-        // explicit query needs no extension and works on every driver.
+        // ordinary begin/end query around the encode command; inline queries
+        // require VK_KHR_video_maintenance1.
         unsafe { device.cmd_begin_query(cb, query_pool, 0, vk::QueryControlFlags::empty()) };
 
-        // Build the encode info.  The reference slots are the very ones the
-        // coding scope began with, minus the setup slot at index 0 — an
-        // empty slice on IDR.  (This used to re-build the reference slot
-        // from scratch, a second copy that had to match the first by hand.)
-        let encode_info = vk::VideoEncodeInfoKHR::default()
-            .dst_buffer(dst_buffer)
-            .dst_buffer_offset(0)
-            .dst_buffer_range(dst_capacity)
-            .src_picture_resource(src_picture_resource)
-            .setup_reference_slot(&setup_slot)
-            .reference_slots(&begin_ref_slots[1..])
-            .push_next(&mut h264_pic_info);
+        match self.codec {
+            VulkanVideoCodec::H264 => {
+                let mut pic_flags: StdVideoEncodeH264PictureInfoFlags =
+                    unsafe { std::mem::zeroed() };
+                if is_idr {
+                    pic_flags.set_IdrPicFlag(1);
+                }
+                pic_flags.set_is_reference(1);
 
-        unsafe { (video_fns.cmd_encode_video)(cb, &encode_info) };
+                let mut ref_lists: StdVideoEncodeH264ReferenceListsInfo =
+                    unsafe { std::mem::zeroed() };
+                ref_lists.RefPicList0 = [0xFF; 32];
+                ref_lists.RefPicList1 = [0xFF; 32];
+                if !is_idr {
+                    ref_lists.num_ref_idx_l0_active_minus1 = 0;
+                    ref_lists.RefPicList0[0] = ref_dpb_idx as u8;
+                }
+
+                let mut std_pic_info: StdVideoEncodeH264PictureInfo =
+                    unsafe { std::mem::zeroed() };
+                std_pic_info.flags = pic_flags;
+                std_pic_info.seq_parameter_set_id = 0;
+                std_pic_info.pic_parameter_set_id = 0;
+                std_pic_info.idr_pic_id = if is_idr { self.idr_num as u16 } else { 0 };
+                std_pic_info.primary_pic_type = if is_idr {
+                    StdVideoH264PictureType_STD_VIDEO_H264_PICTURE_TYPE_IDR
+                } else {
+                    StdVideoH264PictureType_STD_VIDEO_H264_PICTURE_TYPE_P
+                };
+                std_pic_info.frame_num = frame_num;
+                std_pic_info.PicOrderCnt = poc;
+                std_pic_info.pRefLists = if is_idr { ptr::null() } else { &ref_lists };
+
+                let mut slice_hdr: StdVideoEncodeH264SliceHeader =
+                    unsafe { std::mem::zeroed() };
+                slice_hdr.slice_type = if is_idr {
+                    StdVideoH264SliceType_STD_VIDEO_H264_SLICE_TYPE_I
+                } else {
+                    StdVideoH264SliceType_STD_VIDEO_H264_SLICE_TYPE_P
+                };
+                slice_hdr.cabac_init_idc =
+                    StdVideoH264CabacInitIdc_STD_VIDEO_H264_CABAC_INIT_IDC_0;
+                slice_hdr.disable_deblocking_filter_idc =
+                    StdVideoH264DisableDeblockingFilterIdc_STD_VIDEO_H264_DISABLE_DEBLOCKING_FILTER_IDC_DISABLED;
+
+                let nalu_slice = vk::VideoEncodeH264NaluSliceInfoKHR::default()
+                    .constant_qp(self.qp as i32)
+                    .std_slice_header(&slice_hdr);
+
+                let mut h264_pic_info = vk::VideoEncodeH264PictureInfoKHR::default()
+                    .nalu_slice_entries(std::slice::from_ref(&nalu_slice))
+                    .std_picture_info(&std_pic_info)
+                    .generate_prefix_nalu(false);
+
+                let encode_info = vk::VideoEncodeInfoKHR::default()
+                    .dst_buffer(dst_buffer)
+                    .dst_buffer_offset(0)
+                    .dst_buffer_range(dst_capacity)
+                    .src_picture_resource(src_picture_resource)
+                    .setup_reference_slot(&setup_slot)
+                    .reference_slots(&begin_ref_slots[1..])
+                    .push_next(&mut h264_pic_info);
+
+                unsafe { (video_fns.cmd_encode_video)(cb, &encode_info) };
+            }
+            VulkanVideoCodec::H265 => {
+                let qp = self.qp.min(H265_MAX_QP);
+                let mut slice_flags: StdVideoEncodeH265SliceSegmentHeaderFlags =
+                    unsafe { std::mem::zeroed() };
+                slice_flags.set_first_slice_segment_in_pic_flag(1);
+                slice_flags.set_slice_sao_luma_flag(self.hevc_sao as u32);
+                slice_flags.set_slice_sao_chroma_flag(self.hevc_sao as u32);
+                slice_flags.set_collocated_from_l0_flag(1);
+                let mut slice_hdr: StdVideoEncodeH265SliceSegmentHeader =
+                    unsafe { std::mem::zeroed() };
+                slice_hdr.flags = slice_flags;
+                slice_hdr.slice_type = if is_idr {
+                    StdVideoH265SliceType_STD_VIDEO_H265_SLICE_TYPE_I
+                } else {
+                    StdVideoH265SliceType_STD_VIDEO_H265_SLICE_TYPE_P
+                };
+                slice_hdr.MaxNumMergeCand = 5;
+                slice_hdr.slice_qp_delta = qp as i8 - self.hevc_init_qp as i8;
+
+                let nalu_slice = vk::VideoEncodeH265NaluSliceSegmentInfoKHR::default()
+                    .constant_qp(qp as i32)
+                    .std_slice_segment_header(&slice_hdr);
+
+                let mut rps: StdVideoH265ShortTermRefPicSet =
+                    unsafe { std::mem::zeroed() };
+                if !is_idr {
+                    rps.num_negative_pics = 1;
+                    rps.delta_poc_s0_minus1[0] = 0;
+                    rps.used_by_curr_pic_s0_flag = 1;
+                }
+
+                let mut ref_lists: StdVideoEncodeH265ReferenceListsInfo =
+                    unsafe { std::mem::zeroed() };
+                ref_lists.RefPicList0 = [0xFF; 15];
+                ref_lists.RefPicList1 = [0xFF; 15];
+                if !is_idr {
+                    ref_lists.RefPicList0[0] = ref_dpb_idx as u8;
+                }
+
+                let mut pic_flags: StdVideoEncodeH265PictureInfoFlags =
+                    unsafe { std::mem::zeroed() };
+                pic_flags.set_is_reference(1);
+                pic_flags.set_IrapPicFlag(is_idr as u32);
+                pic_flags.set_pic_output_flag(1);
+                pic_flags.set_no_output_of_prior_pics_flag(is_idr as u32);
+                pic_flags.set_short_term_ref_pic_set_sps_flag(0);
+
+                let mut std_pic_info: StdVideoEncodeH265PictureInfo =
+                    unsafe { std::mem::zeroed() };
+                std_pic_info.flags = pic_flags;
+                std_pic_info.pic_type = if is_idr {
+                    StdVideoH265PictureType_STD_VIDEO_H265_PICTURE_TYPE_IDR
+                } else {
+                    StdVideoH265PictureType_STD_VIDEO_H265_PICTURE_TYPE_P
+                };
+                std_pic_info.PicOrderCntVal = poc;
+                std_pic_info.TemporalId = 0;
+                std_pic_info.pRefLists = if is_idr { ptr::null() } else { &ref_lists };
+                std_pic_info.pShortTermRefPicSet = &rps;
+
+                let mut h265_pic_info = vk::VideoEncodeH265PictureInfoKHR::default()
+                    .nalu_slice_segment_entries(std::slice::from_ref(&nalu_slice))
+                    .std_picture_info(&std_pic_info);
+
+                let encode_info = vk::VideoEncodeInfoKHR::default()
+                    .dst_buffer(dst_buffer)
+                    .dst_buffer_offset(0)
+                    .dst_buffer_range(dst_capacity)
+                    .src_picture_resource(src_picture_resource)
+                    .setup_reference_slot(&setup_slot)
+                    .reference_slots(&begin_ref_slots[1..])
+                    .push_next(&mut h265_pic_info);
+
+                unsafe { (video_fns.cmd_encode_video)(cb, &encode_info) };
+            }
+            VulkanVideoCodec::AV1 => unreachable!(),
+        }
 
         // A keyframe carries the parameter sets so it is a self-contained
         // entry point; Vulkan Video never writes them itself.  The async path
@@ -1710,7 +2382,7 @@ impl VulkanVideoEncoder {
                 frame_index,
                 wait_semaphore,
             )?;
-            H264EncodeResult::Submitted { slot: slot_idx }
+            EncodeResult::Submitted { slot: slot_idx }
         } else {
             let prefix: Vec<u8> = if is_idr {
                 self.params_bytes.clone()
@@ -1727,11 +2399,9 @@ impl VulkanVideoEncoder {
                     &prefix,
                 )
             }?;
-            H264EncodeResult::Ready { bitstream, is_idr }
+            EncodeResult::Ready { bitstream, is_idr }
         };
 
-        // Update state.  frame_num was already reset for an IDR before the
-        // encode — the slice has to carry the 0.
         if is_idr {
             self.idr_num = self.idr_num.wrapping_add(1);
         }
@@ -2004,39 +2674,7 @@ impl VulkanVideoEncoder {
         guard.session_params = session_params;
 
         // ---------------------------------------------------------------
-        // 6. DPB images (2x)
-        // ---------------------------------------------------------------
-        guard.dpb_slots = unsafe {
-            allocate_dpb_slots(
-                device,
-                instance,
-                physical_device,
-                coded_w,
-                coded_h,
-                video_queue_family,
-                &profile,
-                av1_picture_format(is_444),
-                false,
-            )
-        }?;
-
-        // ---------------------------------------------------------------
-        // 7. Bitstream buffer
-        // ---------------------------------------------------------------
-        let bitstream_capacity = bitstream_capacity_for(coded_w, coded_h, is_444);
-        let (bitstream_buffer, bitstream_memory, bitstream_ptr) = unsafe {
-            allocate_bitstream_buffer(
-                device,
-                instance,
-                physical_device,
-                bitstream_capacity,
-                &profile,
-            )
-        }?;
-        guard.bitstream = Some((bitstream_buffer, bitstream_memory));
-
-        // ---------------------------------------------------------------
-        // 8. Query pool (encode feedback)
+        // 6. DPB images, bitstream buffer, query pool
         // ---------------------------------------------------------------
         let mut av1_profile_for_qp = VideoEncodeAV1ProfileInfoKHR {
             s_type: vk::StructureType::from_raw(
@@ -2058,8 +2696,22 @@ impl VulkanVideoEncoder {
                 &mut av1_profile_for_qp as *mut _,
             )
         };
-        guard.query_pool =
-            unsafe { create_encode_query_pool(device, &mut video_profile_for_query) }?;
+        let bitstream_capacity = bitstream_capacity_for(coded_w, coded_h, is_444);
+        unsafe {
+            guard.build_resources(
+                instance,
+                physical_device,
+                video_queue_family,
+                coded_w,
+                coded_h,
+                av1_picture_format(is_444),
+                false,
+                &profile,
+                &mut video_profile_for_query,
+                bitstream_capacity,
+                0,
+            )
+        }?;
 
         eprintln!(
             "[vulkan-encode] initialized AV1 {} encoder {coded_w}x{coded_h} (source {width}x{height}) qp={qp} level={level}",
@@ -2081,13 +2733,15 @@ impl VulkanVideoEncoder {
             cur_dpb_idx: 0,
             bitstream_buffer: parts.bitstream_buffer,
             bitstream_memory: parts.bitstream_memory,
-            bitstream_ptr,
-            bitstream_capacity,
+            bitstream_ptr: parts.bitstream_ptr,
+            bitstream_capacity: parts.bitstream_capacity,
             query_pool: parts.query_pool,
             frame_num: 0,
             idr_num: 0,
             force_idr: false,
             qp,
+            hevc_sao: false,
+            hevc_init_qp: 0,
             av1_rate_control: None,
             av1_cbr_max_bitrate,
             // The driver emits frame OBUs only; the sequence header is ours
@@ -2096,7 +2750,7 @@ impl VulkanVideoEncoder {
             // H.264 prepends its SPS/PPS.
             params_bytes: av1_sequence_header_obu(level, w_bits, h_bits, coded_w, coded_h, is_444),
             poisoned: false,
-            async_slots: Vec::new(),
+            async_slots: parts.async_slots,
             async_pending: VecDeque::new(),
         })
     }
@@ -2581,12 +3235,12 @@ fn compute_level_idc(width: u32, height: u32) -> StdVideoH264LevelIdc {
 /// with `ERROR_OUT_OF_HOST_MEMORY` in both the size-query and write forms,
 /// while the encode session itself works — the same shape as AV1, where no
 /// serializer exists at all and the application writes the header itself.
-struct H264BitWriter {
+struct BitWriter {
     bytes: Vec<u8>,
     used: u8,
 }
 
-impl H264BitWriter {
+impl BitWriter {
     fn new() -> Self {
         Self {
             bytes: Vec::new(),
@@ -2599,7 +3253,7 @@ impl H264BitWriter {
             if self.used == 0 {
                 self.bytes.push(0);
             }
-            let bit = ((v >> i) & 1) as u8;
+            let bit = if i < 32 { ((v >> i) & 1) as u8 } else { 0 };
             *self.bytes.last_mut().unwrap() |= bit << (7 - self.used);
             self.used = (self.used + 1) & 7;
         }
@@ -2625,12 +3279,13 @@ impl H264BitWriter {
 
     /// rbsp_trailing_bits + emulation prevention + Annex B start code and
     /// NAL header.
-    fn into_nal(mut self, nal_ref_idc: u8, nal_unit_type: u8) -> Vec<u8> {
+    fn into_ebsp(mut self, header: &[u8]) -> Vec<u8> {
         self.u(1, 1); // rbsp_stop_one_bit
         while self.used != 0 {
             self.u(1, 0);
         }
-        let mut out = vec![0, 0, 0, 1, (nal_ref_idc << 5) | nal_unit_type];
+        let mut out = vec![0, 0, 0, 1];
+        out.extend_from_slice(header);
         let mut zeros = 0u32;
         for &b in &self.bytes {
             if zeros >= 2 && b <= 3 {
@@ -2641,6 +3296,14 @@ impl H264BitWriter {
             zeros = if b == 0 { zeros + 1 } else { 0 };
         }
         out
+    }
+
+    fn into_nal(self, nal_ref_idc: u8, nal_unit_type: u8) -> Vec<u8> {
+        self.into_ebsp(&[(nal_ref_idc << 5) | nal_unit_type])
+    }
+
+    fn into_hevc_nal(self, nal_unit_type: u8) -> Vec<u8> {
+        self.into_ebsp(&[nal_unit_type << 1, 1])
     }
 }
 
@@ -2661,7 +3324,7 @@ fn h264_parameter_sets(
     pps: &StdVideoH264PictureParameterSet,
     is_444: bool,
 ) -> Vec<u8> {
-    let mut w = H264BitWriter::new();
+    let mut w = BitWriter::new();
     w.u(8, sps.profile_idc);
     w.u(8, 0); // constraint_set*_flag + reserved_zero_2bits
     w.u(8, h264_level_idc_value(sps.level_idc));
@@ -2714,7 +3377,7 @@ fn h264_parameter_sets(
     }
     let mut out = w.into_nal(3, 7);
 
-    let mut w = H264BitWriter::new();
+    let mut w = BitWriter::new();
     w.ue(pps.pic_parameter_set_id as u32);
     w.ue(pps.seq_parameter_set_id as u32);
     w.u(1, 1); // entropy_coding_mode_flag (CABAC)
@@ -2736,6 +3399,258 @@ fn h264_parameter_sets(
     w.u(1, 0); // pic_scaling_matrix_present_flag
     w.se(0); // second_chroma_qp_index_offset
     out.extend_from_slice(&w.into_nal(3, 8));
+    out
+}
+
+fn hevc_level_idc_value(level: StdVideoH265LevelIdc) -> u32 {
+    const LEVELS: [u32; 13] = [
+        30, 60, 63, 90, 93, 120, 123, 150, 153, 156, 180, 183, 186,
+    ];
+    LEVELS.get(level as usize).copied().unwrap_or(186)
+}
+
+fn write_hevc_ptl(w: &mut BitWriter, ptl: &StdVideoH265ProfileTierLevel) {
+    w.u(2, 0);
+    w.u(1, ptl.flags.general_tier_flag());
+    w.u(5, ptl.general_profile_idc);
+    w.u(32, 0x6000_0000);
+    w.u(1, ptl.flags.general_progressive_source_flag());
+    w.u(1, ptl.flags.general_interlaced_source_flag());
+    w.u(1, ptl.flags.general_non_packed_constraint_flag());
+    w.u(1, ptl.flags.general_frame_only_constraint_flag());
+    w.u(44, 0);
+    w.u(8, hevc_level_idc_value(ptl.general_level_idc));
+}
+
+fn write_hevc_vui(w: &mut BitWriter, vui: &StdVideoH265SequenceParameterSetVui) {
+    let f = &vui.flags;
+    w.u(1, f.aspect_ratio_info_present_flag());
+    if f.aspect_ratio_info_present_flag() != 0 {
+        w.u(8, vui.aspect_ratio_idc);
+        if vui.aspect_ratio_idc == 255 {
+            w.u(16, vui.sar_width as u32);
+            w.u(16, vui.sar_height as u32);
+        }
+    }
+    w.u(1, f.overscan_info_present_flag());
+    if f.overscan_info_present_flag() != 0 {
+        w.u(1, f.overscan_appropriate_flag());
+    }
+    w.u(1, f.video_signal_type_present_flag());
+    if f.video_signal_type_present_flag() != 0 {
+        w.u(3, vui.video_format as u32);
+        w.u(1, f.video_full_range_flag());
+        w.u(1, f.colour_description_present_flag());
+        if f.colour_description_present_flag() != 0 {
+            w.u(8, vui.colour_primaries as u32);
+            w.u(8, vui.transfer_characteristics as u32);
+            w.u(8, vui.matrix_coeffs as u32);
+        }
+    }
+    w.u(1, f.chroma_loc_info_present_flag());
+    if f.chroma_loc_info_present_flag() != 0 {
+        w.ue(vui.chroma_sample_loc_type_top_field as u32);
+        w.ue(vui.chroma_sample_loc_type_bottom_field as u32);
+    }
+    w.u(1, f.neutral_chroma_indication_flag());
+    w.u(1, f.field_seq_flag());
+    w.u(1, f.frame_field_info_present_flag());
+    w.u(1, f.default_display_window_flag());
+    if f.default_display_window_flag() != 0 {
+        w.ue(vui.def_disp_win_left_offset as u32);
+        w.ue(vui.def_disp_win_right_offset as u32);
+        w.ue(vui.def_disp_win_top_offset as u32);
+        w.ue(vui.def_disp_win_bottom_offset as u32);
+    }
+    w.u(1, f.vui_timing_info_present_flag());
+    if f.vui_timing_info_present_flag() != 0 {
+        w.u(32, vui.vui_num_units_in_tick);
+        w.u(32, vui.vui_time_scale);
+        w.u(1, f.vui_poc_proportional_to_timing_flag());
+        if f.vui_poc_proportional_to_timing_flag() != 0 {
+            w.ue(vui.vui_num_ticks_poc_diff_one_minus1);
+        }
+        w.u(1, f.vui_hrd_parameters_present_flag());
+    }
+    w.u(1, f.bitstream_restriction_flag());
+    if f.bitstream_restriction_flag() != 0 {
+        w.u(1, f.tiles_fixed_structure_flag());
+        w.u(1, f.motion_vectors_over_pic_boundaries_flag());
+        w.u(1, f.restricted_ref_pic_lists_flag());
+        w.ue(vui.min_spatial_segmentation_idc as u32);
+        w.ue(vui.max_bytes_per_pic_denom as u32);
+        w.ue(vui.max_bits_per_min_cu_denom as u32);
+        w.ue(vui.log2_max_mv_length_horizontal as u32);
+        w.ue(vui.log2_max_mv_length_vertical as u32);
+    }
+}
+
+/// Serialize the VPS + SPS + PPS `try_new_hevc` handed the driver as Annex B
+/// NALs, mirroring its `StdVideoH265*ParameterSet` structs field for field.
+fn hevc_parameter_sets(
+    vps: &StdVideoH265VideoParameterSet,
+    sps: &StdVideoH265SequenceParameterSet,
+    pps: &StdVideoH265PictureParameterSet,
+) -> Vec<u8> {
+    let max_sub_layers = sps.sps_max_sub_layers_minus1 as usize;
+
+    let mut w = BitWriter::new();
+    w.u(4, vps.vps_video_parameter_set_id as u32);
+    w.u(1, 1);
+    w.u(1, 1);
+    w.u(6, 0);
+    w.u(3, vps.vps_max_sub_layers_minus1 as u32);
+    w.u(1, vps.flags.vps_temporal_id_nesting_flag());
+    w.u(16, 0xffff);
+    write_hevc_ptl(&mut w, unsafe { &*vps.pProfileTierLevel });
+    let ordering = vps.flags.vps_sub_layer_ordering_info_present_flag();
+    w.u(1, ordering);
+    let dpbm = unsafe { &*vps.pDecPicBufMgr };
+    for i in (if ordering != 0 { 0 } else { max_sub_layers })..=max_sub_layers {
+        w.ue(dpbm.max_dec_pic_buffering_minus1[i] as u32);
+        w.ue(dpbm.max_num_reorder_pics[i] as u32);
+        w.ue(dpbm.max_latency_increase_plus1[i]);
+    }
+    w.u(6, 0);
+    w.ue(0);
+    w.u(1, vps.flags.vps_timing_info_present_flag());
+    w.u(1, 0);
+    let mut out = w.into_hevc_nal(32);
+
+    let mut w = BitWriter::new();
+    w.u(4, sps.sps_video_parameter_set_id as u32);
+    w.u(3, sps.sps_max_sub_layers_minus1 as u32);
+    w.u(1, sps.flags.sps_temporal_id_nesting_flag());
+    write_hevc_ptl(&mut w, unsafe { &*sps.pProfileTierLevel });
+    w.ue(sps.sps_seq_parameter_set_id as u32);
+    w.ue(sps.chroma_format_idc);
+    if sps.chroma_format_idc
+        == StdVideoH265ChromaFormatIdc_STD_VIDEO_H265_CHROMA_FORMAT_IDC_444
+    {
+        w.u(1, sps.flags.separate_colour_plane_flag());
+    }
+    w.ue(sps.pic_width_in_luma_samples);
+    w.ue(sps.pic_height_in_luma_samples);
+    let conf = sps.flags.conformance_window_flag();
+    w.u(1, conf);
+    if conf != 0 {
+        w.ue(sps.conf_win_left_offset);
+        w.ue(sps.conf_win_right_offset);
+        w.ue(sps.conf_win_top_offset);
+        w.ue(sps.conf_win_bottom_offset);
+    }
+    w.ue(sps.bit_depth_luma_minus8 as u32);
+    w.ue(sps.bit_depth_chroma_minus8 as u32);
+    w.ue(sps.log2_max_pic_order_cnt_lsb_minus4 as u32);
+    let ordering = sps.flags.sps_sub_layer_ordering_info_present_flag();
+    w.u(1, ordering);
+    let dpbm = unsafe { &*sps.pDecPicBufMgr };
+    for i in (if ordering != 0 { 0 } else { max_sub_layers })..=max_sub_layers {
+        w.ue(dpbm.max_dec_pic_buffering_minus1[i] as u32);
+        w.ue(dpbm.max_num_reorder_pics[i] as u32);
+        w.ue(dpbm.max_latency_increase_plus1[i]);
+    }
+    w.ue(sps.log2_min_luma_coding_block_size_minus3 as u32);
+    w.ue(sps.log2_diff_max_min_luma_coding_block_size as u32);
+    w.ue(sps.log2_min_luma_transform_block_size_minus2 as u32);
+    w.ue(sps.log2_diff_max_min_luma_transform_block_size as u32);
+    w.ue(sps.max_transform_hierarchy_depth_inter as u32);
+    w.ue(sps.max_transform_hierarchy_depth_intra as u32);
+    let scaling = sps.flags.scaling_list_enabled_flag();
+    w.u(1, scaling);
+    if scaling != 0 {
+        w.u(1, sps.flags.sps_scaling_list_data_present_flag());
+    }
+    w.u(1, sps.flags.amp_enabled_flag());
+    w.u(1, sps.flags.sample_adaptive_offset_enabled_flag());
+    let pcm = sps.flags.pcm_enabled_flag();
+    w.u(1, pcm);
+    if pcm != 0 {
+        w.u(4, sps.pcm_sample_bit_depth_luma_minus1 as u32);
+        w.u(4, sps.pcm_sample_bit_depth_chroma_minus1 as u32);
+        w.ue(sps.log2_min_pcm_luma_coding_block_size_minus3 as u32);
+        w.ue(sps.log2_diff_max_min_pcm_luma_coding_block_size as u32);
+        w.u(1, sps.flags.pcm_loop_filter_disabled_flag());
+    }
+    w.ue(sps.num_short_term_ref_pic_sets as u32);
+    w.u(1, sps.flags.long_term_ref_pics_present_flag());
+    if sps.flags.long_term_ref_pics_present_flag() != 0 {
+        w.ue(sps.num_long_term_ref_pics_sps as u32);
+        let ltr = unsafe { &*sps.pLongTermRefPicsSps };
+        for i in 0..sps.num_long_term_ref_pics_sps as usize {
+            w.u(sps.log2_max_pic_order_cnt_lsb_minus4 as u32 + 4, ltr.lt_ref_pic_poc_lsb_sps[i]);
+            w.u(1, (ltr.used_by_curr_pic_lt_sps_flag >> i) & 1);
+        }
+    }
+    w.u(1, sps.flags.sps_temporal_mvp_enabled_flag());
+    w.u(1, sps.flags.strong_intra_smoothing_enabled_flag());
+    let has_vui =
+        sps.flags.vui_parameters_present_flag() != 0 && !sps.pSequenceParameterSetVui.is_null();
+    w.u(1, has_vui as u32);
+    if has_vui {
+        write_hevc_vui(&mut w, unsafe { &*sps.pSequenceParameterSetVui });
+    }
+    w.u(1, sps.flags.sps_extension_present_flag());
+    out.extend_from_slice(&w.into_hevc_nal(33));
+
+    let mut w = BitWriter::new();
+    w.ue(pps.pps_pic_parameter_set_id as u32);
+    w.ue(pps.pps_seq_parameter_set_id as u32);
+    let f = &pps.flags;
+    w.u(1, f.dependent_slice_segments_enabled_flag());
+    w.u(1, f.output_flag_present_flag());
+    w.u(3, pps.num_extra_slice_header_bits as u32);
+    w.u(1, f.sign_data_hiding_enabled_flag());
+    w.u(1, f.cabac_init_present_flag());
+    w.ue(pps.num_ref_idx_l0_default_active_minus1 as u32);
+    w.ue(pps.num_ref_idx_l1_default_active_minus1 as u32);
+    w.se(pps.init_qp_minus26 as i32);
+    w.u(1, f.constrained_intra_pred_flag());
+    w.u(1, f.transform_skip_enabled_flag());
+    w.u(1, f.cu_qp_delta_enabled_flag());
+    if f.cu_qp_delta_enabled_flag() != 0 {
+        w.ue(pps.diff_cu_qp_delta_depth as u32);
+    }
+    w.se(pps.pps_cb_qp_offset as i32);
+    w.se(pps.pps_cr_qp_offset as i32);
+    w.u(1, f.pps_slice_chroma_qp_offsets_present_flag());
+    w.u(1, f.weighted_pred_flag());
+    w.u(1, f.weighted_bipred_flag());
+    w.u(1, f.transquant_bypass_enabled_flag());
+    let tiles = f.tiles_enabled_flag();
+    w.u(1, tiles);
+    w.u(1, f.entropy_coding_sync_enabled_flag());
+    if tiles != 0 {
+        w.ue(pps.num_tile_columns_minus1 as u32);
+        w.ue(pps.num_tile_rows_minus1 as u32);
+        w.u(1, f.uniform_spacing_flag());
+        if f.uniform_spacing_flag() == 0 {
+            for i in 0..pps.num_tile_columns_minus1 as usize {
+                w.ue(pps.column_width_minus1[i] as u32);
+            }
+            for i in 0..pps.num_tile_rows_minus1 as usize {
+                w.ue(pps.row_height_minus1[i] as u32);
+            }
+        }
+        w.u(1, f.loop_filter_across_tiles_enabled_flag());
+    }
+    w.u(1, f.pps_loop_filter_across_slices_enabled_flag());
+    let deblock = f.deblocking_filter_control_present_flag();
+    w.u(1, deblock);
+    if deblock != 0 {
+        w.u(1, f.deblocking_filter_override_enabled_flag());
+        w.u(1, f.pps_deblocking_filter_disabled_flag());
+        if f.pps_deblocking_filter_disabled_flag() == 0 {
+            w.se(pps.pps_beta_offset_div2 as i32);
+            w.se(pps.pps_tc_offset_div2 as i32);
+        }
+    }
+    w.u(1, f.pps_scaling_list_data_present_flag());
+    w.u(1, f.lists_modification_present_flag());
+    w.ue(pps.log2_parallel_merge_level_minus2 as u32);
+    w.u(1, f.slice_segment_header_extension_present_flag());
+    w.u(1, f.pps_extension_present_flag());
+    out.extend_from_slice(&w.into_hevc_nal(34));
     out
 }
 
@@ -3774,6 +4689,49 @@ const _: () = {
 mod tests {
     use super::*;
 
+    #[test]
+    fn hevc_parameter_sets_golden_1080p() {
+        let sets = HevcParamSets::new(1920, 1088, 0, 4, 26, 6, 5, 4, 2, 5, true, true);
+        let bytes = hevc_parameter_sets(&sets.vps, &sets.sps, &sets.pps);
+        assert_eq!(bytes, GOLDEN_HEVC_VPS_SPS_PPS_1080P);
+    }
+
+    #[test]
+    fn hevc_parameter_sets_golden_720p() {
+        let sets = HevcParamSets::new(1280, 720, 0, 0, 26, 5, 5, 4, 2, 5, true, true);
+        let bytes = hevc_parameter_sets(&sets.vps, &sets.sps, &sets.pps);
+        assert_eq!(bytes, GOLDEN_HEVC_VPS_SPS_PPS_720P);
+    }
+
+    #[test]
+    fn hevc_parameter_sets_structure() {
+        for (w, h, conf_bottom, level, sao, skip) in [
+            (1920u32, 1088u32, 4u32, 6u32, true, true),
+            (1280, 720, 0, 5, false, false),
+        ] {
+            let sets = HevcParamSets::new(w, h, 0, conf_bottom, 26, level, 5, 4, 2, 5, sao, skip);
+            let bytes = hevc_parameter_sets(&sets.vps, &sets.sps, &sets.pps);
+            assert_eq!(&bytes[..4], &[0, 0, 0, 1]);
+            assert_eq!(&bytes[4..6], &[0x40, 0x01], "VPS NAL header");
+            let sps_pos = bytes
+                .windows(6)
+                .position(|win| win[..4] == [0, 0, 0, 1] && win[4..6] == [0x42, 0x01])
+                .expect("SPS NAL present");
+            let pps_pos = bytes
+                .windows(6)
+                .position(|win| win[..4] == [0, 0, 0, 1] && win[4..6] == [0x44, 0x01])
+                .expect("PPS NAL present");
+            assert!(sps_pos > 0 && pps_pos > sps_pos);
+        }
+    }
+
+    #[test]
+    fn hevc_level_idc_values() {
+        assert_eq!(hevc_level_idc_value(0), 30);
+        assert_eq!(hevc_level_idc_value(6), 123);
+        assert_eq!(hevc_level_idc_value(12), 186);
+    }
+
     /// SPS + PPS exactly as `try_new_h264` builds them, so the golden test
     /// exercises the same structs the driver sees.
     fn build_h264_params(
@@ -3849,14 +4807,14 @@ mod tests {
     fn h264_bitwriter_exp_golomb() {
         // ue(0) ue(1) ue(2) pack to 1 010 011; the stop bit completes the
         // byte: 0b1010_0111.
-        let mut w = H264BitWriter::new();
+        let mut w = BitWriter::new();
         w.ue(0);
         w.ue(1);
         w.ue(2);
         assert_eq!(w.into_nal(0, 1), vec![0, 0, 0, 1, 0x01, 0xA7]);
 
         // se maps 1 → codeword 1 ("010"), -1 → codeword 2 ("011").
-        let mut w = H264BitWriter::new();
+        let mut w = BitWriter::new();
         w.se(1);
         w.se(-1);
         // 010 011 + stop 1 + pad 0 = 0b0100_1110.
@@ -3867,7 +4825,7 @@ mod tests {
     fn h264_bitwriter_emulation_prevention() {
         // Three zero payload bytes would embed a start code; the writer must
         // escape after two zeros when the next byte is <= 3.
-        let mut w = H264BitWriter::new();
+        let mut w = BitWriter::new();
         w.u(24, 0);
         // Payload after rbsp_stop: 00 00 00 80 → escaped 00 00 03 00 80.
         assert_eq!(w.into_nal(3, 7), vec![0, 0, 0, 1, 0x67, 0, 0, 3, 0, 0x80]);
@@ -4065,6 +5023,18 @@ mod tests {
         assert_eq!(bitstream_capacity_for(3840, 2160, true), 3840 * 2160 * 3);
     }
 
+    const GOLDEN_HEVC_VPS_SPS_PPS_1080P: &[u8] = &[
+        0, 0, 0, 1, 64, 1, 12, 1, 255, 255, 1, 96, 0, 0, 3, 0, 144, 0, 0, 3, 0, 0, 3, 0,
+        123, 172, 9, 0, 0, 0, 1, 66, 1, 1, 1, 96, 0, 0, 3, 0, 144, 0, 0, 3, 0, 0, 3, 0,
+        123, 160, 3, 192, 128, 17, 7, 203, 137, 173, 41, 8, 70, 140, 5, 168, 8, 104, 55,
+        1, 0, 0, 0, 1, 68, 1, 192, 245, 129, 153, 32,
+    ];
+    const GOLDEN_HEVC_VPS_SPS_PPS_720P: &[u8] = &[
+        0, 0, 0, 1, 64, 1, 12, 1, 255, 255, 1, 96, 0, 0, 3, 0, 144, 0, 0, 3, 0, 0, 3, 0,
+        120, 172, 9, 0, 0, 0, 1, 66, 1, 1, 1, 96, 0, 0, 3, 0, 144, 0, 0, 3, 0, 0, 3, 0,
+        120, 160, 2, 128, 128, 45, 22, 38, 180, 164, 33, 26, 48, 22, 160, 33, 160, 220, 4,
+        0, 0, 0, 1, 68, 1, 192, 245, 129, 153, 32,
+    ];
     const GOLDEN_SPS_PPS_720P: &[u8] = &[
         0, 0, 0, 1, 103, 100, 0, 40, 172, 180, 2, 128, 45, 211, 64, 32, // SPS
         0, 0, 0, 1, 104, 238, 60, 48, // PPS

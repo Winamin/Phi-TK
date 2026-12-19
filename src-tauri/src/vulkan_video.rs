@@ -48,6 +48,11 @@ impl VideoContext {
         Self::new_with_codec(width, height, qp, source_count, VulkanVideoCodec::AV1)
     }
 
+    /// Create an HEVC session sharing the renderer's Vulkan device.
+    pub fn new_hevc(width: u32, height: u32, qp: u8, source_count: usize) -> Option<Self> {
+        Self::new_with_codec(width, height, qp, source_count, VulkanVideoCodec::H265)
+    }
+
     fn new_with_codec(
         width: u32,
         height: u32,
@@ -79,6 +84,7 @@ impl VideoContext {
         let mut encoder = unsafe {
             let create = match codec {
                 VulkanVideoCodec::H264 => VulkanVideoEncoder::try_new_h264,
+                VulkanVideoCodec::H265 => VulkanVideoEncoder::try_new_hevc,
                 VulkanVideoCodec::AV1 => VulkanVideoEncoder::try_new_av1,
             };
             create(
@@ -104,6 +110,7 @@ impl VideoContext {
                 )
                 .ok()?
         };
+        let (coded_width, coded_height) = encoder.coded_dimensions();
         let mut sources = Vec::with_capacity(source_count.max(1));
         for _ in 0..source_count.max(1) {
             let source = unsafe {
@@ -112,8 +119,8 @@ impl VideoContext {
                     &instance,
                     physical_device,
                     &families,
-                    width,
-                    height,
+                    coded_width,
+                    coded_height,
                 )
             };
             let Some(source) = source else {
@@ -200,7 +207,7 @@ impl VideoContext {
     ) -> Option<()> {
         let wait_semaphore = self.copy_semaphores[source_slot];
         unsafe {
-            self.encoder.submit_h264_async(
+            self.encoder.submit_async(
                 &self.device,
                 &self.fns,
                 self.queue,
@@ -217,7 +224,7 @@ impl VideoContext {
     /// Wait for the oldest submitted frame.
     /// Returns `(frame index, bitstream, source image slot)`.
     pub fn collect_encoded(&mut self) -> Option<(u64, Vec<u8>, usize)> {
-        unsafe { self.encoder.collect_h264_async(&self.device) }
+        unsafe { self.encoder.collect_async(&self.device) }
     }
 
     pub fn encoded_in_flight(&self) -> usize {
