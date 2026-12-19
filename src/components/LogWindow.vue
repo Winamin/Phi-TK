@@ -425,7 +425,8 @@ function aspectOf(resolution: string | null): string | null {
 }
 
 function buildInsights(lines: LogLine[]): LogInsights {
-  const vulkanEnabled = lines.some((line) => /Vulkan Video H\.264:\s*enabled/i.test(line.text));
+  const vulkanEnabled = lines.some((line) => /Vulkan Video (?:H\.?264|H\.?265|HEVC|AV1):\s*enabled/i.test(line.text));
+  const vulkanCodec = firstMatch(lines, /Vulkan Video (H\.?264|H\.?265|HEVC|AV1):\s*enabled/i)?.[1] ?? null;
   const hardwareOff = lines.some((line) => /hardware acceleration is off/i.test(line.text));
   const cpuPreference = lines.some((line) => /cpu preference/i.test(line.text));
   const selected = firstMatch(lines, /Selected encoder:\s*(.+)$/)?.[1]?.trim() ?? null;
@@ -453,13 +454,14 @@ function buildInsights(lines: LogLine[]): LogInsights {
     sourceResolution = `${Number(scaled[1])}×${Number(scaled[2])}`;
     resolution = `${Number(scaled[3])}×${Number(scaled[4])}`;
   } else {
-    const size = firstMatch(lines, /Vulkan Video H\.264:.*?\([^)]*?(\d{2,5})x(\d{2,5})/i) ??
-      firstMatch(lines, /initialized\s+(?:h\.?264|hevc|av1)\s+encoder\s+(\d{2,5})x(\d{2,5})/i);
+    const size = firstMatch(lines, /Vulkan Video (?:H\.?264|H\.?265|HEVC|AV1):.*?\([^)]*?(\d{2,5})x(\d{2,5})/i) ??
+      firstMatch(lines, /initialized\s+(?:h\.?264|h\.?265|hevc|av1)\s+encoder\s+(\d{2,5})x(\d{2,5})/i);
     if (size) resolution = `${Number(size[1])}×${Number(size[2])}`;
   }
 
   const rawCodec = firstMatch(lines, /Video codec:\s*([a-z0-9.]+)/i)?.[1] ?? null;
   let codec = normaliseCodec(rawCodec);
+  if (!codec && vulkanCodec) codec = normaliseCodec(vulkanCodec);
   if (!codec && vulkanEnabled) codec = 'H.264';
   if (!codec && encoder) {
     const inferred = encoder.match(/^(h264|hevc|av1)_/i)?.[1];

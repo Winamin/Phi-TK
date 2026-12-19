@@ -830,6 +830,7 @@ watch(videoFormat, (val) => {
 });
 
 const VULKAN_CODEC = 'h264';
+const BUILTIN_VULKAN_CODECS = ['h264', 'hevc'];
 
 function parseBitrateBps(raw: string): number | null {
   const s = raw.trim().toLowerCase().replace(/\s+/g, '');
@@ -869,12 +870,12 @@ function resolveVulkanQp(control: string, bitrate: string, width: number, height
 const vulkanEligible = computed(
   () =>
     hwAccel.value &&
-    ((videoCodec.value === VULKAN_CODEC && (encoder.value === 'auto' || encoder.value === 'vulkan')) || (videoCodec.value === 'av1' && encoder.value === 'vulkan')),
+    ((BUILTIN_VULKAN_CODECS.includes(videoCodec.value) && (encoder.value === 'auto' || encoder.value === 'vulkan')) || (videoCodec.value === 'av1' && encoder.value === 'vulkan')),
 );
 
 const vulkanControls = computed(() => hwAccel.value && encoder.value === 'vulkan');
-// The built-in H.264 session supports constant QP only. AV1 and ffmpeg HEVC support CBR.
-const vulkanQpOnly = computed(() => vulkanControls.value && videoCodec.value === VULKAN_CODEC);
+// The built-in H.264/HEVC sessions support constant QP only. AV1 supports CBR.
+const vulkanQpOnly = computed(() => vulkanControls.value && BUILTIN_VULKAN_CODECS.includes(videoCodec.value));
 const bitrateControls = computed(() => [
   // Keep CRF as the stored value for compatibility with existing presets and the backend.
   { value: 'CRF', title: vulkanControls.value ? 'QP' : 'CRF' },

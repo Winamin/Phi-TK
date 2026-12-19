@@ -290,10 +290,10 @@ async function previewChart(id: string) {
 }
 
 /*
- * The Rust Vulkan encoder is constant-QP and H.264-only.  Batch rendering
- * reuses the exact same existing controls as ConfigView; these helpers only
- * normalize the RenderConfig the backend actually consumes (no new fields or
- * UI options).
+ * The Rust Vulkan encoder is constant-QP and supports H.264/HEVC.  Batch
+ * rendering reuses the exact same existing controls as ConfigView; these
+ * helpers only normalize the RenderConfig the backend actually consumes (no
+ * new fields or UI options).
  */
 const VULKAN_CODEC = 'h264';
 
@@ -339,14 +339,16 @@ function resolveVulkanQp(control: string, bitrate: string, width: number, height
 function normalizeRenderConfig(cfg: RenderConfig): RenderConfig {
   const videoCodec = cfg.videoCodec || VULKAN_CODEC;
   // Keep the user's encoder choice: "vulkan" also selects ffmpeg's
-  // hevc_vulkan/av1_vulkan encoders for non-H.264 codecs.  The backend gates
-  // only the Rust (H.264-only) encoder by codec.
+  // hevc_vulkan/av1_vulkan encoders when the built-in session is unavailable.
+  // The backend gates the Rust encoder by codec (H.264/HEVC, AV1 explicit).
   const encoder = cfg.encoder || 'auto';
   const bitrateControl = (cfg.bitrateControl || 'CRF').toUpperCase() === 'CBR' ? 'CBR' : 'CRF';
   const bitrate = (cfg.bitrate || '28').trim();
   const [width, height] = cfg.resolution?.length === 2 ? cfg.resolution : [1920, 1080];
   const vulkanEligible =
-    cfg.hardwareAccel !== false && videoCodec === VULKAN_CODEC && (encoder === 'auto' || encoder === 'vulkan');
+    cfg.hardwareAccel !== false &&
+    (((videoCodec === 'h264' || videoCodec === 'hevc') && (encoder === 'auto' || encoder === 'vulkan')) ||
+      (videoCodec === 'av1' && encoder === 'vulkan'));
   const normalizedBitrate = vulkanEligible && bitrateControl === 'CRF'
     ? String(resolveVulkanQp(bitrateControl, bitrate, width, height, cfg.fps || 60))
     : bitrate;
