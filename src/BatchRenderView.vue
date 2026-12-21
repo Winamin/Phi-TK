@@ -352,9 +352,15 @@ function normalizeRenderConfig(cfg: RenderConfig): RenderConfig {
   const normalizedBitrate = vulkanEligible && bitrateControl === 'CRF'
     ? String(resolveVulkanQp(bitrateControl, bitrate, width, height, cfg.fps || 60))
     : bitrate;
+  const audioFormat = (cfg.audioFormat || 'flac').toLowerCase();
+  // FLAC and Opus only mux into MP4; the backend silently falls back too.
+  const video = !!cfg.video && audioFormat !== 'flac' && audioFormat !== 'opus';
+  const sampleRateLimit: Record<string, number> = { mp3: 48000, opus: 48000, aac: 96000 };
+  const maxRate = sampleRateLimit[audioFormat] ?? Infinity;
+  const targetAudio = cfg.targetAudio > maxRate ? 48000 : cfg.targetAudio;
   const legacy = cfg as RenderConfig & { scoreAmin?: boolean };
   const scoreAim = legacy.scoreAim ?? legacy.scoreAmin ?? false;
-  return { ...cfg, videoCodec, encoder, bitrateControl, bitrate: normalizedBitrate, scoreAim };
+  return { ...cfg, videoCodec, encoder, bitrateControl, bitrate: normalizedBitrate, audioFormat, video, targetAudio, scoreAim };
 }
 
 function loadDefaultConfig(): RenderConfig {

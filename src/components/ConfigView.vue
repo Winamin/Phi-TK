@@ -57,6 +57,7 @@ en:
   ffmpeg-thread: Thread Optimization
   video-format: Video Format
   video-format-flac-error: Not available with FLAC audio
+  video-format-opus-error: Opus audio is only supported in MP4
   player-avatar: Avatar
   player-name: Name
   player-rks: RKS
@@ -192,6 +193,7 @@ zh-CN:
   ffmpeg-thread: 线程优化
   video-format: 视频格式
   video-format-flac-error: FLAC 音频下不可用
+  video-format-opus-error: Opus 音频仅支持 MP4 容器
   player-avatar: 头像
   player-name: 名称
   player-rks: RKS
@@ -816,17 +818,37 @@ const avatarUrl = computed(() => {
   }
 });
 
+let applyingConfig = false;
 const videoFormat = ref('mp4');
 const video = ref(false);
+const VIDEO_INCOMPATIBLE_AUDIO = ['flac', 'opus'];
+function videoAudioErrorKey(audio: string) {
+  return audio === 'flac' ? 'video-format-flac-error' : 'video-format-opus-error';
+}
 watch([audioFormat, video], ([newAudio, newVideo]) => {
-  if (newAudio === 'flac' && newVideo) {
+  if (newVideo && VIDEO_INCOMPATIBLE_AUDIO.includes(newAudio)) {
     video.value = false;
     videoFormat.value = 'mp4';
-    toast(t('video-format-flac-error'), 'error');
+    toast(t(videoAudioErrorKey(newAudio)), 'error');
   }
 });
 watch(videoFormat, (val) => {
+  if (val === 'mov' && VIDEO_INCOMPATIBLE_AUDIO.includes(audioFormat.value)) {
+    videoFormat.value = 'mp4';
+    if (!applyingConfig) toast(t(videoAudioErrorKey(audioFormat.value)), 'error');
+    return;
+  }
   video.value = val === 'mov';
+});
+
+const SAMPLE_RATE_LIMIT: Record<string, number> = { mp3: 48000, opus: 48000, aac: 96000 };
+const sampleRateItems = computed(() => {
+  const max = SAMPLE_RATE_LIMIT[audioFormat.value] ?? Infinity;
+  return SAMPLE_RATES.filter((rate) => rate <= max);
+});
+watch(audioFormat, (format) => {
+  const max = SAMPLE_RATE_LIMIT[format] ?? Infinity;
+  if (targetAudio.value > max) targetAudio.value = 48000;
 });
 
 const VULKAN_CODEC = 'h264';
@@ -980,8 +1002,6 @@ function setBitrateControl(value: unknown) {
   }
   bitrateControl.value = next;
 }
-
-let applyingConfig = false;
 
 /** Keep the same effective quality when switching codecs: CRF goes through
  * the equivalence anchors above, while CBR scales the target bitrate by the
@@ -1239,12 +1259,16 @@ function applyConfig(c: RenderConfig) {
   bitrate.value = c.bitrate || (bitrateControl.value === 'CBR' ? '5000k' : '28');
   // Normalize legacy Vulkan H.264 CBR presets using the same estimate as the backend.
   if (vulkanQpOnly.value) setBitrateControl('CRF');
-  targetAudio.value = c.targetAudio;
+  const audio = (c.audioFormat || 'flac').toLowerCase();
+  const maxRate = SAMPLE_RATE_LIMIT[audio] ?? Infinity;
+  targetAudio.value = c.targetAudio > maxRate ? 48000 : c.targetAudio;
+  audioFormat.value = audio;
+  const wantVideo = !!c.video && !VIDEO_INCOMPATIBLE_AUDIO.includes(audio);
+  videoFormat.value = wantVideo ? 'mov' : 'mp4';
+  video.value = wantVideo;
   background.value = c.background ?? false;
   handSplit.value = c.handSplit ?? false;
   noteSpeedFactor.value = c.noteSpeedFactor;
-  video.value = c.video;
-  audioFormat.value = c.audioFormat || 'flac';
   audioBit.value = c.audioBit;
   aggressive.value = c.aggressive;
   challengeColor.value = challengeColors.value[STD_CHALLENGE_COLORS.indexOf(c.challengeColor)];
@@ -1570,7 +1594,7 @@ async function replacePreset() {
                 </div>
                 <div class="setting-line is-child">
                   <span class="line-label">{{ t('target_audio') }}</span>
-                  <MdSelect v-model="targetAudio" variant="outlined" :items="SAMPLE_RATES" :label="t('target_audio')" />
+                  <MdSelect v-model="targetAudio" variant="outlined" :items="sampleRateItems" :label="t('target_audio')" />
                   <span class="line-desc">{{ t('target_audio-desc') }}</span>
                 </div>
                 <div class="setting-line">
