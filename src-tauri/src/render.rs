@@ -2027,7 +2027,6 @@ pub async fn main() -> Result<()> {
         );
     }
 
-    // Tag the rawvideo frames as BT.709 limited range (SMPTE 170M for SD).
     // These are input options so ffmpeg attaches them to the decoded frames
     // and the encoder inherits the colour metadata.  Passing them as output
     // options instead makes ffmpeg auto-insert an auto_scale swscale pass
@@ -2038,6 +2037,7 @@ pub async fn main() -> Result<()> {
     } else {
         "-colorspace smpte170m -color_primaries smpte170m -color_trc smpte170m -color_range tv "
     };
+    let color_args = "-colorspace bt709 -color_primaries bt709 -color_trc bt709 -color_range tv ";
     let mut input_args = String::new();
     if vulkan_video {
         let input_format = if vulkan_av1 {

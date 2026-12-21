@@ -765,9 +765,11 @@ impl HevcParamSets {
         vui.aspect_ratio_idc =
             StdVideoH265AspectRatioIdc_STD_VIDEO_H265_ASPECT_RATIO_IDC_SQUARE;
         vui.video_format = 5;
-        vui.colour_primaries = 1;
-        vui.transfer_characteristics = 13;
-        vui.matrix_coeffs = 6;
+        // Limited-range BT.709, matching the YUV conversion in `render.rs`
+        // (`yuv_shader`) and the ffmpeg rawvideo path.
+        vui.colour_primaries = BT709_COLOUR_PRIMARIES;
+        vui.transfer_characteristics = BT709_TRANSFER_CHARACTERISTICS;
+        vui.matrix_coeffs = BT709_MATRIX_COEFFICIENTS;
 
         let mut sps: StdVideoH265SequenceParameterSet = unsafe { std::mem::zeroed() };
         sps.flags.set_sps_temporal_id_nesting_flag(1);
@@ -995,14 +997,19 @@ impl VulkanVideoEncoder {
         if needs_crop {
             sps_flags.set_frame_cropping_flag(1);
         }
-        // VUI explicitly identifies blit's BT.601 studio-swing pixels.
+        // VUI explicitly identifies our limited-range BT.709 pixels (the YUV
+        // conversion in `render.rs` uses BT.709 coefficients).
         sps_flags.set_vui_parameters_present_flag(1);
         let mut vui_flags: StdVideoH264SpsVuiFlags = unsafe { std::mem::zeroed() };
         vui_flags.set_video_signal_type_present_flag(1);
         vui_flags.set_video_full_range_flag(0);
+        vui_flags.set_color_description_present_flag(1);
         let mut vui: StdVideoH264SequenceParameterSetVui = unsafe { std::mem::zeroed() };
         vui.flags = vui_flags;
         vui.video_format = 5; // unspecified
+        vui.colour_primaries = BT709_COLOUR_PRIMARIES;
+        vui.transfer_characteristics = BT709_TRANSFER_CHARACTERISTICS;
+        vui.matrix_coefficients = BT709_MATRIX_COEFFICIENTS;
 
         // Crop offsets are expressed in CropUnitX/CropUnitY, which depend on
         // the chroma format: 2x2 for 4:2:0, but 1x1 for 4:4:4 (and for
@@ -2591,10 +2598,10 @@ impl VulkanVideoEncoder {
         // 5. Session parameters (AV1 sequence header)
         // ---------------------------------------------------------------
         let color_config = StdVideoAV1ColorConfig {
-            // The sequence header must describe the same conversion as
-            // NVENC.  Leaving these values unspecified lets decoders choose
-            // a matrix (commonly BT.709 for HD), even though blit's shaders
-            // produced limited-range BT.601 YUV.
+            // The sequence header must describe the conversion `render.rs`
+            // actually performed: limited-range BT.709.  Leaving these values
+            // unspecified lets decoders guess a matrix (commonly BT.601 for SD
+            // or BT.709 for HD), which does not match the shader output.
             flags: 1 << 3, // description_present; color_range stays studio swing
             bit_depth: 8,
             // 0/0 is 4:4:4, 1/1 is 4:2:0.  These are not free choices: the
@@ -2605,8 +2612,8 @@ impl VulkanVideoEncoder {
             subsampling_y: (!is_444) as u8,
             _reserved1: 0,
             color_primaries: AV1_COLOR_PRIMARIES_BT709,
-            transfer_characteristics: AV1_TRANSFER_CHARACTERISTICS_SRGB,
-            matrix_coefficients: AV1_MATRIX_COEFFICIENTS_SMPTE170M,
+            transfer_characteristics: AV1_TRANSFER_CHARACTERISTICS_BT709,
+            matrix_coefficients: AV1_MATRIX_COEFFICIENTS_BT709,
             chroma_sample_position: 0, // Unknown
         };
 
@@ -3367,6 +3374,11 @@ fn h264_parameter_sets(
             w.u(3, vui.video_format as u32);
             w.u(1, vui.flags.video_full_range_flag());
             w.u(1, vui.flags.color_description_present_flag());
+            if vui.flags.color_description_present_flag() != 0 {
+                w.u(8, vui.colour_primaries as u32);
+                w.u(8, vui.transfer_characteristics as u32);
+                w.u(8, vui.matrix_coefficients as u32);
+            }
         }
         w.u(1, vui.flags.chroma_loc_info_present_flag());
         w.u(1, vui.flags.timing_info_present_flag());
@@ -3746,8 +3758,8 @@ fn av1_sequence_header_obu(
     }
     w.put(1, 1); // color_description_present_flag
     w.put(8, AV1_COLOR_PRIMARIES_BT709);
-    w.put(8, AV1_TRANSFER_CHARACTERISTICS_SRGB);
-    w.put(8, AV1_MATRIX_COEFFICIENTS_SMPTE170M);
+    w.put(8, AV1_TRANSFER_CHARACTERISTICS_BT709);
+    w.put(8, AV1_MATRIX_COEFFICIENTS_BT709);
     w.put(1, 0); // color_range: studio swing
     if !is_444 {
         w.put(2, 0); // chroma_sample_position: unknown
@@ -4245,12 +4257,9 @@ struct StdVideoAV1ColorConfig {
     chroma_sample_position: u32,
 }
 
-// Blit's BGRA inputs are sRGB (BT.709 primaries and sRGB transfer), while
-// the AV1 Vulkan and NVENC conversion paths use the limited-range BT.601 matrix.
-// Keep these numeric AV1 enum values in sync with the NVENC configuration.
 const AV1_COLOR_PRIMARIES_BT709: u32 = 1;
-const AV1_TRANSFER_CHARACTERISTICS_SRGB: u32 = 13;
-const AV1_MATRIX_COEFFICIENTS_SMPTE170M: u32 = 6;
+const AV1_TRANSFER_CHARACTERISTICS_BT709: u32 = 1;
+const AV1_MATRIX_COEFFICIENTS_BT709: u32 = 1;
 
 #[repr(C)]
 #[derive(Copy, Clone)]
@@ -4758,10 +4767,14 @@ mod tests {
         let mut vui_flags: StdVideoH264SpsVuiFlags = unsafe { std::mem::zeroed() };
         vui_flags.set_video_signal_type_present_flag(1);
         vui_flags.set_video_full_range_flag(0);
+        vui_flags.set_color_description_present_flag(1);
         let mut vui: Box<StdVideoH264SequenceParameterSetVui> =
             Box::new(unsafe { std::mem::zeroed() });
         vui.flags = vui_flags;
         vui.video_format = 5;
+        vui.colour_primaries = BT709_COLOUR_PRIMARIES;
+        vui.transfer_characteristics = BT709_TRANSFER_CHARACTERISTICS;
+        vui.matrix_coefficients = BT709_MATRIX_COEFFICIENTS;
 
         let crop_unit = if is_444 { 1 } else { 2 };
         let crop_right = (width_in_mbs * 16 - width) / crop_unit;
@@ -4874,6 +4887,46 @@ mod tests {
         }
     }
 
+    /// The YUV conversion in `render.rs` is limited-range BT.709, so every
+    /// built-in bitstream must declare exactly that.  The goldens pin the
+    /// serialized bytes; this pins the structs those bytes are produced from,
+    /// so a wrong code point cannot hide behind a matching golden.
+    #[test]
+    fn colour_metadata_is_bt709_limited_range() {
+        let sets = HevcParamSets::new(1920, 1088, 0, 4, 26, 6, 5, 4, 2, 5, true, true);
+        let hevc_vui = unsafe { &*sets.sps.pSequenceParameterSetVui };
+        assert_eq!(hevc_vui.flags.video_signal_type_present_flag(), 1);
+        assert_eq!(hevc_vui.flags.video_full_range_flag(), 0);
+        assert_eq!(hevc_vui.flags.colour_description_present_flag(), 1);
+        assert_eq!(hevc_vui.colour_primaries, BT709_COLOUR_PRIMARIES);
+        assert_eq!(
+            hevc_vui.transfer_characteristics,
+            BT709_TRANSFER_CHARACTERISTICS
+        );
+        assert_eq!(hevc_vui.matrix_coeffs, BT709_MATRIX_COEFFICIENTS);
+
+        let (_sps, h264_vui, _pps) = build_h264_params(1280, 720, 26, false);
+        assert_eq!(h264_vui.flags.video_signal_type_present_flag(), 1);
+        assert_eq!(h264_vui.flags.video_full_range_flag(), 0);
+        assert_eq!(h264_vui.flags.color_description_present_flag(), 1);
+        assert_eq!(h264_vui.colour_primaries, BT709_COLOUR_PRIMARIES);
+        assert_eq!(
+            h264_vui.transfer_characteristics,
+            BT709_TRANSFER_CHARACTERISTICS
+        );
+        assert_eq!(
+            h264_vui.matrix_coefficients,
+            BT709_MATRIX_COEFFICIENTS
+        );
+
+        // AV1's colour fields are written from these numeric H.273 code
+        // points; `av1_sequence_header_bit_budget_follows_the_profile` reads
+        // them back out of the serialized OBU.
+        assert_eq!(AV1_COLOR_PRIMARIES_BT709, 1);
+        assert_eq!(AV1_TRANSFER_CHARACTERISTICS_BT709, 1);
+        assert_eq!(AV1_MATRIX_COEFFICIENTS_BT709, 1);
+    }
+
     #[test]
     fn av1_sequence_header_golden_1080p() {
         // Level 4.0 (=8), 11 width/height bits — the values try_new_av1
@@ -4963,12 +5016,12 @@ mod tests {
             assert_eq!(r.f(8), AV1_COLOR_PRIMARIES_BT709, "color_primaries");
             assert_eq!(
                 r.f(8),
-                AV1_TRANSFER_CHARACTERISTICS_SRGB,
+                AV1_TRANSFER_CHARACTERISTICS_BT709,
                 "transfer_characteristics"
             );
             assert_eq!(
                 r.f(8),
-                AV1_MATRIX_COEFFICIENTS_SMPTE170M,
+                AV1_MATRIX_COEFFICIENTS_BT709,
                 "matrix_coefficients"
             );
             assert_eq!(r.f(1), 0, "color_range: studio swing");
@@ -5026,31 +5079,31 @@ mod tests {
     const GOLDEN_HEVC_VPS_SPS_PPS_1080P: &[u8] = &[
         0, 0, 0, 1, 64, 1, 12, 1, 255, 255, 1, 96, 0, 0, 3, 0, 144, 0, 0, 3, 0, 0, 3, 0,
         123, 172, 9, 0, 0, 0, 1, 66, 1, 1, 1, 96, 0, 0, 3, 0, 144, 0, 0, 3, 0, 0, 3, 0,
-        123, 160, 3, 192, 128, 17, 7, 203, 137, 173, 41, 8, 70, 140, 5, 168, 8, 104, 55,
-        1, 0, 0, 0, 1, 68, 1, 192, 245, 129, 153, 32,
+        123, 160, 3, 192, 128, 17, 7, 203, 137, 173, 41, 8, 70, 140, 5, 168, 8, 8, 15, 1,
+        0, 0, 0, 1, 68, 1, 192, 245, 129, 153, 32,
     ];
     const GOLDEN_HEVC_VPS_SPS_PPS_720P: &[u8] = &[
         0, 0, 0, 1, 64, 1, 12, 1, 255, 255, 1, 96, 0, 0, 3, 0, 144, 0, 0, 3, 0, 0, 3, 0,
         120, 172, 9, 0, 0, 0, 1, 66, 1, 1, 1, 96, 0, 0, 3, 0, 144, 0, 0, 3, 0, 0, 3, 0,
-        120, 160, 2, 128, 128, 45, 22, 38, 180, 164, 33, 26, 48, 22, 160, 33, 160, 220, 4,
-        0, 0, 0, 1, 68, 1, 192, 245, 129, 153, 32,
+        120, 160, 2, 128, 128, 45, 22, 38, 180, 164, 33, 26, 48, 22, 160, 32, 32, 60, 4, 0,
+        0, 0, 1, 68, 1, 192, 245, 129, 153, 32,
     ];
     const GOLDEN_SPS_PPS_720P: &[u8] = &[
-        0, 0, 0, 1, 103, 100, 0, 40, 172, 180, 2, 128, 45, 211, 64, 32, // SPS
+        0, 0, 0, 1, 103, 100, 0, 40, 172, 180, 2, 128, 45, 211, 80, 16, 16, 16, 32, // SPS
         0, 0, 0, 1, 104, 238, 60, 48, // PPS
     ];
     const GOLDEN_SPS_PPS_1918X1078: &[u8] = &[
-        0, 0, 0, 1, 103, 100, 0, 40, 172, 180, 3, 192, 17, 61, 77, 52, 2, // SPS
+        0, 0, 0, 1, 103, 100, 0, 40, 172, 180, 3, 192, 17, 61, 77, 53, 1, 1, 1, 2, // SPS
         0, 0, 0, 1, 104, 238, 6, 112, 192, // PPS
     ];
     const GOLDEN_AV1_SEQ_1080P: &[u8] = &[
-        10, 14, 0, 0, 0, 66, 171, 191, 195, 112, 9, 228, 64, 67, 65, 129,
+        10, 14, 0, 0, 0, 66, 171, 191, 195, 112, 9, 228, 64, 64, 64, 65,
     ];
     /// The same header at 4:4:4.  Verified by handing it to ffmpeg's AV1
     /// parser, which reads it as profile High; the variant that keeps the
     /// 4:2:0 field layout under a High profile is rejected there with
     /// `trailing_one_bit out of range`.
     const GOLDEN_AV1_SEQ_1080P_444: &[u8] = &[
-        10, 14, 32, 0, 0, 66, 171, 191, 195, 112, 9, 228, 128, 134, 131, 8,
+        10, 14, 32, 0, 0, 66, 171, 191, 195, 112, 9, 228, 128, 128, 128, 136,
     ];
 }
