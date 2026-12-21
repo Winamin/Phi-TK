@@ -122,7 +122,10 @@ pub async fn run() -> Result<()> {
         .plugin(tauri_plugin_http::init())
         .plugin(tauri_plugin_shell::init())
         .plugin(tauri_plugin_dialog::init())
-        .manage(TaskQueue::new())
+        .setup(|app| {
+            app.manage(TaskQueue::new(app.handle().clone()));
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![
             is_the_only_instance,
             exit_program,
@@ -694,8 +697,14 @@ fn get_rpe_charts() -> Result<Option<Vec<RPEChartInfo>>, InvokeError> {
 }
 
 #[tauri::command]
-fn test_ffmpeg() -> Result<bool, InvokeError> {
-    (|| Ok(find_ffmpeg()?.is_some()))().map_err(InvokeError::from_anyhow)
+async fn test_ffmpeg() -> Result<bool, InvokeError> {
+    wrap_async(async move {
+        let found = tokio::task::spawn_blocking(find_ffmpeg)
+            .await
+            .map_err(|e| anyhow::anyhow!("ffmpeg probe task failed: {e}"))??;
+        Ok(found.is_some())
+    })
+    .await
 }
 
 #[tauri::command]

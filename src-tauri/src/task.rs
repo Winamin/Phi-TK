@@ -18,6 +18,7 @@ use std::{
     },
     time::Instant,
 };
+use tauri::{AppHandle, Emitter};
 use tempfile::NamedTempFile;
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
@@ -50,6 +51,24 @@ pub enum TaskStatus {
     },
 }
 
+#[derive(Clone, Serialize)]
+struct RenderProgressPayload {
+    progress: f64,
+    fps: f64,
+    estimate: f64,
+}
+
+fn emit_render_progress(app: &AppHandle, progress: f64, fps: f64, estimate: f64) {
+    let _ = app.emit(
+        "render-progress",
+        RenderProgressPayload {
+            progress,
+            fps,
+            estimate,
+        },
+    );
+}
+
 pub struct Task {
     id: u32,
     name: String,
@@ -64,7 +83,10 @@ pub struct Task {
 
 impl Task {
     async fn new(id: u32, params: RenderParams, output_path: Option<PathBuf>) -> Result<Self> {
-        let mut fs = fs::fs_from_file(&params.path)?;
+        let chart_path = params.path.clone();
+        let mut fs = tokio::task::spawn_blocking(move || fs::fs_from_file(&chart_path))
+            .await
+            .map_err(|e| anyhow::anyhow!("chart open task failed: {e}"))??;
         let info = fs::load_info(fs.deref_mut()).await?;
         let mut cover = NamedTempFile::new()?;
         let video = match (
@@ -110,18 +132,25 @@ impl Task {
         })
     }
 
-    pub async fn run(&self) -> Result<()> {
+    pub async fn run(&self, app: &AppHandle) -> Result<()> {
         info!("Task #{} started ({})", self.id, self.params.path.display());
 
         *self.status.lock().await = TaskStatus::Loading;
+        emit_render_progress(app, 0.0, 0.0, 0.0);
 
-        let mut child = tokio::process::Command::new(std::env::current_exe()?)
-            .arg("render")
+        let mut cmd = tokio::process::Command::new(std::env::current_exe()?);
+        cmd.arg("render")
             .arg(ASSET_PATH.get().unwrap())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()?;
+            .stderr(Stdio::piped());
+        #[cfg(target_os = "windows")]
+        {
+            const CREATE_NO_WINDOW: u32 = 0x08000000;
+            const BELOW_NORMAL_PRIORITY_CLASS: u32 = 0x00004000;
+            cmd.creation_flags(CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS);
+        }
+        let mut child = cmd.spawn()?;
         let mut stdin = child.stdin.take().unwrap();
         let stdout = child.stdout.take().unwrap();
         // Drain logs while rendering. Waiting until exit can fill stderr and
@@ -144,6 +173,7 @@ impl Task {
         let mut total = 0;
         let mut frame_count: u64 = 0;
         let mut last_fps: usize = 0;
+        let mut last_progress_emit = Instant::now();
         loop {
             let line = tokio::select! {
                 line = lines.next_line() => line?,
@@ -170,6 +200,7 @@ impl Task {
             match event {
                 IPCEvent::StartMixing => {
                     *self.status.lock().await = TaskStatus::Mixing;
+                    emit_render_progress(app, 0.0, 0.0, 0.0);
                 }
                 IPCEvent::StartRender(total_frame) => {
                     frame_count = 0; // a failed multi-GPU attempt can restart
@@ -182,6 +213,7 @@ impl Task {
                         devices: Vec::new(),
                     };
                     total = total_frame;
+                    emit_render_progress(app, 0.0, 0.0, 0.0);
                 }
                 IPCEvent::EncoderFps(fps) => {
                     let mut status = self.status.lock().await;
@@ -219,18 +251,34 @@ impl Task {
                         multi_gpu: false,
                         devices: Vec::new(),
                     };
+                    if last_progress_emit.elapsed().as_millis() >= 100 {
+                        last_progress_emit = Instant::now();
+                        emit_render_progress(
+                            app,
+                            frame_count as f64 / total.max(1) as f64,
+                            rate,
+                            estimate,
+                        );
+                    }
                 }
                 IPCEvent::Frames(count, fps) => {
                     frame_count = frame_count.saturating_add(count).min(total);
                     let rate = fps.max(1.0);
+                    let estimate = total.saturating_sub(frame_count) as f64 / rate;
                     *self.status.lock().await = TaskStatus::Rendering {
                         progress: frame_count as f64 / total.max(1) as f64,
                         fps: rate.round() as u64,
                         encoder_fps: rate.round() as u64,
-                        estimate: total.saturating_sub(frame_count) as f64 / rate,
+                        estimate,
                         multi_gpu: false,
                         devices: Vec::new(),
                     };
+                    emit_render_progress(
+                        app,
+                        frame_count as f64 / total.max(1) as f64,
+                        rate,
+                        estimate,
+                    );
                 }
                 IPCEvent::MultiProgress {
                     frames,
@@ -260,6 +308,14 @@ impl Task {
                         *multi_gpu = true;
                         *status_devices = devices;
                     }
+                    let rate = fps.max(1.0);
+                    let estimate = total.saturating_sub(frame_count) as f64 / rate;
+                    emit_render_progress(
+                        app,
+                        frame_count as f64 / total.max(1) as f64,
+                        rate,
+                        estimate,
+                    );
                 }
                 IPCEvent::Done(duration) => {
                     let output = child.wait_with_output().await?;
@@ -275,6 +331,7 @@ impl Task {
                         duration,
                         output: format!("[STDOUT]\n{stdout}\n\n[STDERR]\n{stderr}"),
                     };
+                    let _ = app.emit("render-done", duration);
                     return Ok(());
                 }
             }
@@ -344,11 +401,11 @@ pub struct TaskQueue {
     tasks: Mutex<Vec<Arc<Task>>>,
 }
 impl TaskQueue {
-    pub fn new() -> Self {
+    pub fn new(app: AppHandle) -> Self {
         let (sender, mut receiver) = mpsc::unbounded_channel::<Arc<Task>>();
         let task = tokio::spawn(async move {
             while let Some(task) = receiver.recv().await {
-                if let Err(err) = task.run().await {
+                if let Err(err) = task.run(&app).await {
                     error!("Failed to render: {err:?}");
                     *task.status.lock().await = TaskStatus::Failed {
                         error: format!("{err:?}"),

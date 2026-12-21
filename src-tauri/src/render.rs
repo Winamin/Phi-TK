@@ -448,25 +448,19 @@ struct DxEncoder {
 
 /// Serializes ffmpeg's Vulkan-device probes; concurrent `-init_hw_device
 /// vulkan` probe processes race on the same device instance.
-static VULKAN_PROBE_BUSY: AtomicBool = AtomicBool::new(false);
+static VULKAN_PROBE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-struct VulkanProbeGuard;
+struct VulkanProbeGuard {
+    _guard: std::sync::MutexGuard<'static, ()>,
+}
 
 impl VulkanProbeGuard {
     fn acquire() -> Self {
-        while VULKAN_PROBE_BUSY
-            .compare_exchange_weak(false, true, Ordering::Acquire, Ordering::Relaxed)
-            .is_err()
-        {
-            std::thread::yield_now();
+        Self {
+            _guard: VULKAN_PROBE_LOCK
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner()),
         }
-        Self
-    }
-}
-
-impl Drop for VulkanProbeGuard {
-    fn drop(&mut self) {
-        VULKAN_PROBE_BUSY.store(false, Ordering::Release);
     }
 }
 

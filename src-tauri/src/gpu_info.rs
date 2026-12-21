@@ -12,8 +12,11 @@ pub struct MsaaSupport {
 }
 
 #[tauri::command]
-pub fn get_msaa_sample_counts() -> Result<MsaaSupport, InvokeError> {
-    query().map_err(InvokeError::from_anyhow)
+pub async fn get_msaa_sample_counts() -> Result<MsaaSupport, InvokeError> {
+    tokio::task::spawn_blocking(query)
+        .await
+        .map_err(|e| InvokeError::from_anyhow(anyhow::anyhow!("MSAA probe task failed: {e}")))?
+        .map_err(InvokeError::from_anyhow)
 }
 
 fn query() -> anyhow::Result<MsaaSupport> {
