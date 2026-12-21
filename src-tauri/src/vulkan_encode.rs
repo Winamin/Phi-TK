@@ -4257,6 +4257,16 @@ struct StdVideoAV1ColorConfig {
     chroma_sample_position: u32,
 }
 
+// Colour description written into every built-in Vulkan bitstream (H.264 VUI,
+// HEVC VUI and AV1 sequence header): BT.709 primaries, BT.709 transfer,
+// BT.709 matrix, limited range.  These are the ITU-T H.273 code points 1 / 1 /
+// 1 with `video_full_range_flag = 0`, and they must stay in sync with the YUV
+// conversion in `render.rs` (`yuv_shader`) and the ffmpeg rawvideo input
+// tags, which both use BT.709 limited-range coefficients.  The AV1 constants
+// are the numeric AV1 enum values of the same code points.
+const BT709_COLOUR_PRIMARIES: u8 = 1;
+const BT709_TRANSFER_CHARACTERISTICS: u8 = 1;
+const BT709_MATRIX_COEFFICIENTS: u8 = 1;
 const AV1_COLOR_PRIMARIES_BT709: u32 = 1;
 const AV1_TRANSFER_CHARACTERISTICS_BT709: u32 = 1;
 const AV1_MATRIX_COEFFICIENTS_BT709: u32 = 1;

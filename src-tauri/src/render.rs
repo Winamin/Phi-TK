@@ -2027,16 +2027,16 @@ pub async fn main() -> Result<()> {
         );
     }
 
+    // Tag the rawvideo frames as BT.709 limited range.  The YUV conversion in
+    // `YuvTarget` always uses BT.709 coefficients regardless of resolution, so
+    // this is the only correct tag (including for SD sizes, where tagging
+    // SMPTE 170M would make ffmpeg/players decode with a BT.601 matrix that
+    // does not match the samples).
     // These are input options so ffmpeg attaches them to the decoded frames
     // and the encoder inherits the colour metadata.  Passing them as output
     // options instead makes ffmpeg auto-insert an auto_scale swscale pass
     // (YUV -> RGB -> YUV) for every frame because the raw frames are
     // untagged, which hides encoder speedups behind a CPU colour conversion.
-    let color_args = if vh > 576 {
-        "-colorspace bt709 -color_primaries bt709 -color_trc bt709 -color_range tv "
-    } else {
-        "-colorspace smpte170m -color_primaries smpte170m -color_trc smpte170m -color_range tv "
-    };
     let color_args = "-colorspace bt709 -color_primaries bt709 -color_trc bt709 -color_range tv ";
     let mut input_args = String::new();
     if vulkan_video {
