@@ -15,6 +15,7 @@ defineProps<{
   tooltip?: string;
   desc?: string;
   hideLabel?: boolean;
+  disabled?: boolean;
 }>();
 
 defineEmits<{
@@ -23,10 +24,11 @@ defineEmits<{
 </script>
 
 <template>
-  <div class="tip-switch">
+  <div class="tip-switch" :class="{ 'is-disabled': disabled }">
     <MdSwitch
       :model-value="modelValue"
       :label="label"
+      :disabled="disabled"
       @update:model-value="$emit('update:modelValue', $event)" />
     <div class="tip-switch-text">
       <span v-if="!hideLabel" class="tip-switch-label">
@@ -50,6 +52,10 @@ defineEmits<{
   align-items: center;
   gap: 10px;
   min-width: 0;
+}
+
+.tip-switch.is-disabled {
+  opacity: 0.5;
 }
 
 .tip-switch-text {

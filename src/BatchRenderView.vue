@@ -338,20 +338,34 @@ function resolveVulkanQp(control: string, bitrate: string, width: number, height
  */
 function normalizeRenderConfig(cfg: RenderConfig): RenderConfig {
   const videoCodec = cfg.videoCodec || VULKAN_CODEC;
+  const hwAccel = cfg.hardwareAccel !== false;
   // Keep the user's encoder choice: "vulkan" also selects ffmpeg's
   // hevc_vulkan/av1_vulkan encoders when the built-in session is unavailable.
   // The backend gates the Rust encoder by codec (H.264/HEVC, AV1 explicit).
   const encoder = cfg.encoder || 'auto';
-  const bitrateControl = (cfg.bitrateControl || 'CRF').toUpperCase() === 'CBR' ? 'CBR' : 'CRF';
-  const bitrate = (cfg.bitrate || '28').trim();
+  let bitrateControl = (cfg.bitrateControl || 'CRF').toUpperCase() === 'CBR' ? 'CBR' : 'CRF';
+  let bitrate = (cfg.bitrate || '28').trim();
   const [width, height] = cfg.resolution?.length === 2 ? cfg.resolution : [1920, 1080];
+  const fps = cfg.fps || 60;
+  const builtinVulkan =
+    hwAccel &&
+    (videoCodec === 'h264' || videoCodec === 'hevc') &&
+    (encoder === 'auto' || encoder === 'vulkan');
   const vulkanEligible =
-    cfg.hardwareAccel !== false &&
-    (((videoCodec === 'h264' || videoCodec === 'hevc') && (encoder === 'auto' || encoder === 'vulkan')) ||
-      (videoCodec === 'av1' && encoder === 'vulkan'));
+    builtinVulkan || (hwAccel && videoCodec === 'av1' && encoder === 'vulkan');
+  // Built-in H.264/HEVC sessions are constant-QP only; mirror ConfigView's conversion.
+  if (builtinVulkan && bitrateControl === 'CBR') {
+    bitrate = String(resolveVulkanQp('CBR', bitrate, width, height, fps));
+    bitrateControl = 'CRF';
+  }
   const normalizedBitrate = vulkanEligible && bitrateControl === 'CRF'
-    ? String(resolveVulkanQp(bitrateControl, bitrate, width, height, cfg.fps || 60))
+    ? String(resolveVulkanQp(bitrateControl, bitrate, width, height, fps))
     : bitrate;
+  const multiGpu =
+    !!cfg.multiGpu &&
+    hwAccel &&
+    (videoCodec === 'h264' || videoCodec === 'hevc') &&
+    (encoder === 'auto' || encoder === 'vulkan');
   const audioFormat = (cfg.audioFormat || 'flac').toLowerCase();
   // FLAC and Opus only mux into MP4; the backend silently falls back too.
   const video = !!cfg.video && audioFormat !== 'flac' && audioFormat !== 'opus';
@@ -360,7 +374,19 @@ function normalizeRenderConfig(cfg: RenderConfig): RenderConfig {
   const targetAudio = cfg.targetAudio > maxRate ? 48000 : cfg.targetAudio;
   const legacy = cfg as RenderConfig & { scoreAmin?: boolean };
   const scoreAim = legacy.scoreAim ?? legacy.scoreAmin ?? false;
-  return { ...cfg, videoCodec, encoder, bitrateControl, bitrate: normalizedBitrate, audioFormat, video, targetAudio, scoreAim };
+  return {
+    ...cfg,
+    videoCodec,
+    hardwareAccel: hwAccel,
+    encoder,
+    bitrateControl,
+    bitrate: normalizedBitrate,
+    multiGpu,
+    audioFormat,
+    video,
+    targetAudio,
+    scoreAim,
+  };
 }
 
 function loadDefaultConfig(): RenderConfig {

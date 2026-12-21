@@ -41,12 +41,14 @@ en:
   encoder-amf: AMD AMF
   encoder-vulkan: Vulkan
   encoder-dx12: DirectX 12
-  encoder-dx12-hint: 此 ffmpeg 构建只带 hevc_d3d12va；若所选编码格式没有对应的 DX12 编码器，会自动回退到 HEVC
+  encoder-dx12-hint: This ffmpeg build usually only ships hevc_d3d12va; if the selected codec has no DX12 encoder it falls back in the order HEVC, H.264, AV1
+  encoder-hw-off: Hardware acceleration is off; software encoding is used
+  h264-extent-hint: Hardware H.264 is limited to 4096x4096; larger sizes automatically switch to HEVC
   encoder-cpu: CPU Software
   fps: FPS
   hw-accel: Hardware Acceleration
   multi-gpu: Multi-GPU rendering
-  multi-gpu-tips: Use multiple GPUs to render a single chart faster
+  multi-gpu-tips: Use multiple GPUs to render a single chart faster; requires hardware acceleration with Auto or Vulkan H.264/HEVC encoding
   hw-accel-tips: Improve speed, slightly reduce quality
   fxaa: FXAA
   fxaa-tips: Causes blur, not recommended
@@ -177,12 +179,14 @@ zh-CN:
   encoder-amf: AMD AMF
   encoder-vulkan: Vulkan
   encoder-dx12: DirectX 12
-  encoder-dx12-hint: This ffmpeg build only ships hevc_d3d12va; if the selected codec has no DX12 encoder, it falls back to HEVC
+  encoder-dx12-hint: 此 ffmpeg 构建通常只带 hevc_d3d12va；若所选编码格式没有对应的 DX12 编码器，会按 HEVC、H.264、AV1 顺序回退
+  encoder-hw-off: 硬件加速已关闭，将使用软件编码
+  h264-extent-hint: 硬件 H.264 上限为 4096×4096，超过后会自动改用 HEVC
   encoder-cpu: CPU 软编码
   fps: 帧率
   hw-accel: 硬件加速
   multi-gpu: 多卡渲染
-  multi-gpu-tips: 调用多张显卡以提升单谱面渲染速度
+  multi-gpu-tips: 调用多张显卡以提升单谱面渲染速度；需开启硬件加速并使用内置 Vulkan H.264/HEVC 编码（自动或 Vulkan）
   hw-accel-tips: 提升速度，略微降低质量
   fxaa: FXAA 抗锯齿
   fxaa-tips: 会导致画面模糊
@@ -895,17 +899,56 @@ const vulkanEligible = computed(
     ((BUILTIN_VULKAN_CODECS.includes(videoCodec.value) && (encoder.value === 'auto' || encoder.value === 'vulkan')) || (videoCodec.value === 'av1' && encoder.value === 'vulkan')),
 );
 
-const vulkanControls = computed(() => hwAccel.value && encoder.value === 'vulkan');
+// Auto also prefers the built-in Vulkan encoder for H.264/HEVC, so the QP-only
+// controls apply to both Auto and explicit Vulkan.
+const vulkanControls = computed(() => vulkanEligible.value);
+const dx12Controls = computed(() => hwAccel.value && encoder.value === 'dx12');
 // The built-in H.264/HEVC sessions support constant QP only. AV1 supports CBR.
 const vulkanQpOnly = computed(() => vulkanControls.value && BUILTIN_VULKAN_CODECS.includes(videoCodec.value));
 const bitrateControls = computed(() => [
   // Keep CRF as the stored value for compatibility with existing presets and the backend.
-  { value: 'CRF', title: vulkanControls.value ? 'QP' : 'CRF' },
+  { value: 'CRF', title: vulkanControls.value || dx12Controls.value ? 'QP' : 'CRF' },
   ...(!vulkanQpOnly.value ? [{ value: 'CBR', title: 'CBR' }] : []),
 ]);
-const bitrateLabel = computed(() => (bitrateControl.value === 'CBR' ? t('bitrate') : vulkanControls.value ? 'QP' : 'CRF'));
-const qualityMin = computed(() => (vulkanControls.value ? 1 : 0));
-const qualityMax = computed(() => (!vulkanControls.value && videoCodec.value === 'av1' ? 63 : 51));
+const bitrateLabel = computed(() =>
+  bitrateControl.value === 'CBR' ? t('bitrate') : vulkanControls.value || dx12Controls.value ? 'QP' : 'CRF',
+);
+const qualityMin = computed(() => (vulkanControls.value || dx12Controls.value ? 1 : 0));
+const qualityMax = computed(() =>
+  !vulkanControls.value && !dx12Controls.value && videoCodec.value === 'av1' ? 63 : 51,
+);
+
+const MULTI_GPU_CODECS = ['h264', 'hevc'];
+const H264_MAX_EXTENT = 4096;
+const h264OversizeHint = computed(() => {
+  const dims = resolutionDimensions.value;
+  return (
+    hwAccel.value &&
+    encoder.value !== 'cpu' &&
+    videoCodec.value === 'h264' &&
+    !!dims &&
+    (dims[0] > H264_MAX_EXTENT || dims[1] > H264_MAX_EXTENT)
+  );
+});
+const multiGpuEligible = computed(
+  () =>
+    hwAccel.value &&
+    MULTI_GPU_CODECS.includes(videoCodec.value) &&
+    (encoder.value === 'auto' || encoder.value === 'vulkan'),
+);
+watch(multiGpuEligible, (ok) => {
+  if (!ok) multiGpu.value = false;
+});
+
+const effectiveEncoder = computed(() => (hwAccel.value ? encoder.value : 'cpu'));
+const encoderSelection = computed({
+  get: () => effectiveEncoder.value,
+  set: (value: unknown) => {
+    // Ignore echoes while the select is disabled (it displays the forced CPU entry).
+    if (!hwAccel.value) return;
+    encoder.value = String(value);
+  },
+});
 
 /* Cross-codec CRF equivalence anchors at comparable perceived quality, from
  * published x264 / x265 / SVT-AV1 comparison tables:
@@ -1032,9 +1075,11 @@ function resolveEncoderParams(width: number, height: number) {
   const storedControl = bitrateControl.value.toUpperCase() === 'CBR' ? 'CBR' : 'CRF';
   const control = vulkanQpOnly.value ? 'CRF' : storedControl;
   const value =
-    (vulkanEligible.value || vulkanControls.value) && control === 'CRF'
+    vulkanEligible.value && control === 'CRF'
       ? String(resolveVulkanQp(storedControl, bitrate.value, width, height, parseInt(fps.value) || 60))
       : bitrate.value.trim();
+  // Keep the user's encoder choice in the saved config even while hardware acceleration
+  // is off; the backend ignores hardware encoders then, so re-enabling restores it.
   return { encoder: encoder.value, bitrateControl: control, bitrate: value };
 }
 
@@ -1252,9 +1297,9 @@ function applyConfig(c: RenderConfig) {
   bufferSize.value = c.bufferSize;
   fps.value = String(c.fps);
   hwAccel.value = c.hardwareAccel;
-  multiGpu.value = c.multiGpu ?? false;
   videoCodec.value = c.videoCodec || VULKAN_CODEC;
   encoder.value = c.encoder || 'auto';
+  multiGpu.value = (c.multiGpu ?? false) && multiGpuEligible.value;
   bitrateControl.value = (c.bitrateControl || 'CRF').toUpperCase() === 'CBR' ? 'CBR' : 'CRF';
   bitrate.value = c.bitrate || (bitrateControl.value === 'CBR' ? '5000k' : '28');
   // Normalize legacy Vulkan H.264 CBR presets using the same estimate as the backend.
@@ -1499,12 +1544,14 @@ async function replacePreset() {
                   <span class="line-label">{{ t('video-codec') }}</span>
                   <MdSelect v-model="videoCodec" variant="outlined" :items="VIDEO_CODECS" :label="t('video-codec')" />
                 </div>
+                <p v-if="h264OversizeHint" class="line-desc">{{ t('h264-extent-hint') }}</p>
                 <div class="setting-line is-child">
                   <span class="line-label">{{ t('encoder-select') }}</span>
-                  <MdSelect v-model="encoder" variant="outlined" :items="ENCODERS" :label="t('encoder-select')" />
+                  <MdSelect v-model="encoderSelection" variant="outlined" :items="ENCODERS" :label="t('encoder-select')" :disabled="!hwAccel" />
                   <span class="line-desc">{{ t('encoder-select-desc') }}</span>
                 </div>
-                <p v-if="encoder === 'dx12'" class="line-desc">{{ t('encoder-dx12-hint') }}</p>
+                <p v-if="!hwAccel" class="line-desc">{{ t('encoder-hw-off') }}</p>
+                <p v-if="encoder === 'dx12' && hwAccel" class="line-desc">{{ t('encoder-dx12-hint') }}</p>
                 <div class="setting-line is-child">
                   <span class="line-label">{{ t('ffmpeg-preset') }}</span>
                   <MdSelect v-model="ffmpegPreset" variant="outlined" :items="FFMPEG_PRESETS" :label="t('ffmpeg-preset')" />
@@ -1548,7 +1595,7 @@ async function replacePreset() {
                   <TipSwitch v-model="hwAccel" :label="t('hw-accel')" :tooltip="t('hw-accel-tips')" />
                 </div>
                 <div class="switch-grid">
-                  <TipSwitch v-model="multiGpu" :label="t('multi-gpu')" :tooltip="t('multi-gpu-tips')" />
+                  <TipSwitch v-model="multiGpu" :label="t('multi-gpu')" :tooltip="t('multi-gpu-tips')" :disabled="!multiGpuEligible" />
                   <TipSwitch v-model="fxaa" :label="t('fxaa')" :desc="t('fxaa-tips')" />
                   <TipSwitch v-model="ffmpegThread" :label="t('ffmpeg-thread')" :desc="t('ffmpeg-thread-desc')" />
                 </div>
