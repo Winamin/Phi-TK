@@ -71,9 +71,9 @@ impl Task {
             params.config.video,
             params.config.audio_format.to_lowercase().as_str(),
         ) {
-            // FLAC is not a MOV-native codec; the render side muxes it into
-            // MP4, so the output name must match.
-            (_, "flac") => "mp4",
+            // FLAC and Opus are not MOV-native codecs; the render side muxes them
+            // into MP4, so the output name must match.
+            (_, "flac") | (_, "opus") => "mp4",
             (true, _) => "mov",
             _ => "mp4",
         };

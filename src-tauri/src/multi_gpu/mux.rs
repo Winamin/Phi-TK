@@ -92,7 +92,8 @@ impl Drop for MuxStream {
 
 impl MuxStream {
     fn start(config: &MuxConfig) -> Result<Self> {
-        let format = if config.params.config.video && config.params.config.audio_format != "flac" {
+        let audio = config.params.config.audio_format.to_lowercase();
+        let format = if config.params.config.video && audio != "flac" && audio != "opus" {
             "mov"
         } else {
             "mp4"

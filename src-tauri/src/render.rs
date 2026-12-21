@@ -1367,7 +1367,15 @@ pub async fn main() -> Result<()> {
     }
 
     let (audio_mux_args, output_format) = if let Some(bit) = audio_bit {
-        (format!("-c:a pcm_f{}le", bit), "wav".to_string())
+        // ffmpeg only ships pcm_f32le among floating-point PCM encoders; 16/24-bit
+        // depth uses the signed integer encoders.
+        let codec = match bit {
+            16 => "pcm_s16le",
+            24 => "pcm_s24le",
+            32 => "pcm_f32le",
+            other => bail!("Unsupported PCM bit depth: {other}"),
+        };
+        (format!("-c:a {codec}"), "wav".to_string())
     } else {
         match audio_format.as_str() {
             "flac" => (
@@ -1377,7 +1385,7 @@ pub async fn main() -> Result<()> {
             "mp3" => ("-c:a libmp3lame".to_string(), "mp3".to_string()),
             "aac" => ("-c:a aac".to_string(), "mp4".to_string()),
             "opus" => ("-c:a libopus".to_string(), "opus".to_string()),
-            "wav" => ("-c:a pcm_f16le".to_string(), "wav".to_string()),
+            "wav" => ("-c:a pcm_s16le".to_string(), "wav".to_string()),
             other => bail!(
                 "Unsupported audio format: {}. Supported formats are: flac, mp3, aac, opus, wav",
                 other
@@ -2067,8 +2075,12 @@ pub async fn main() -> Result<()> {
         )?;
     }
 
+    // FLAC and Opus only mux into MP4, not MOV.
     let video = if audio_format == "flac" && params.config.video {
         warn!("FLAC audio is not supported in MOV; muxing into MP4 instead");
+        "mp4"
+    } else if audio_format == "opus" && params.config.video {
+        warn!("Opus audio is not supported in MOV; muxing into MP4 instead");
         "mp4"
     } else if params.config.video {
         "mov"
