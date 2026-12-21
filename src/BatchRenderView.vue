@@ -352,7 +352,9 @@ function normalizeRenderConfig(cfg: RenderConfig): RenderConfig {
   const normalizedBitrate = vulkanEligible && bitrateControl === 'CRF'
     ? String(resolveVulkanQp(bitrateControl, bitrate, width, height, cfg.fps || 60))
     : bitrate;
-  return { ...cfg, videoCodec, encoder, bitrateControl, bitrate: normalizedBitrate };
+  const legacy = cfg as RenderConfig & { scoreAmin?: boolean };
+  const scoreAim = legacy.scoreAim ?? legacy.scoreAmin ?? false;
+  return { ...cfg, videoCodec, encoder, bitrateControl, bitrate: normalizedBitrate, scoreAim };
 }
 
 function loadDefaultConfig(): RenderConfig {
@@ -376,7 +378,7 @@ function loadDefaultConfig(): RenderConfig {
     combo: 'AUTOPLAY', watermark: '', handSplit: false, noteSpeedFactor: 1.0,
     ffmpegThread: false, showProgressText: false, showTimeText: false,
     uiLine: true, uiScore: true, uiCombo: true, uiLevel: true, uiName: true,
-    uiPb: true, uiPause: true, bar: false, scoreAmin: false
+    uiPb: true, uiPause: true, bar: false, scoreAim: false
   });
 }
 
@@ -874,7 +876,7 @@ function saveBulkEdit() {
     if (!chart.chartInfo) return;
     if (asp) { chart.aspectWidth = bulkEditData.value.aspectWidth; chart.aspectHeight = bulkEditData.value.aspectHeight; chart.chartInfo.aspectRatio = asp; }
     if (bulkEditData.value.backgroundDim !== null) chart.chartInfo.backgroundDim = bulkEditData.value.backgroundDim;
-    if (typeof bulkEditData.value.holdCover === 'boolean') chart.chartInfo.HoldPartialCover = bulkEditData.value.holdCover;
+    if (typeof bulkEditData.value.holdCover === 'boolean') chart.chartInfo.holdPartialCover = bulkEditData.value.holdCover;
   });
   bulkEditDialog.value = false;
   toast(t('config-saved'), 'success');
@@ -1114,7 +1116,7 @@ function onHoldCoverChange(e: Event) {
               </div>
               <div class="field-toggle">
                 <span class="field-label">{{ t('hold_cover') }}</span>
-                <MdSwitch v-model="editingChart.chartInfo.HoldPartialCover" :label="t('hold_cover')" />
+                <MdSwitch v-model="editingChart.chartInfo.holdPartialCover" :label="t('hold_cover')" />
               </div>
 
               <!-- Both actions sit at the foot of the controls, under the thumb that just

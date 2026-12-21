@@ -1077,7 +1077,7 @@ function aspectText(width: string, height: string) {
                 </div>
                 <div class="field-group field-toggle">
                   <span class="field-label">{{ t('hold_cover') }}</span>
-                  <MdSwitch v-model="chartInfo.HoldPartialCover" :label="t('hold_cover')" />
+                  <MdSwitch v-model="chartInfo.holdPartialCover" :label="t('hold_cover')" />
                 </div>
               </div>
               <div class="loading-preview-area">

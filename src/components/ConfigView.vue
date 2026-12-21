@@ -793,7 +793,7 @@ const disableEffect = ref(false);
 const render = ref<string[]>([]);
 const DEFAULT_RENDER_LIST = ['Judge Line', 'Score', 'Combo', 'Level', 'Name', 'Progress', 'Percent', 'Time', 'Pause'];
 const renderList = ref(t('render-list').split(',').length === 9 ? t('render-list').split(',') : DEFAULT_RENDER_LIST);
-const scoreAmin = ref(false);
+const scoreAim = ref(false);
 
 const playerAvatar = ref<string>();
 const playerName = ref('');
@@ -1108,7 +1108,7 @@ const DEFAULT_PRESET: Preset = {
     uiPb: true,
     uiPause: true,
     bar: false,
-    scoreAmin: false,
+    scoreAim: false,
   },
 };
 const presets = ref([DEFAULT_PRESET]);
@@ -1204,7 +1204,7 @@ async function buildConfig(): Promise<RenderConfig | null> {
     combo: combo.value,
     watermark: watermark.value,
     ffmpegThread: ffmpegThread.value,
-    scoreAmin: scoreAmin.value,
+    scoreAim: scoreAim.value,
     uiLine: render.value.includes(renderList.value[0]),
     uiScore: render.value.includes(renderList.value[1]),
     uiCombo: render.value.includes(renderList.value[2]),
@@ -1264,7 +1264,9 @@ function applyConfig(c: RenderConfig) {
   combo.value = c.combo;
   watermark.value = c.watermark;
   bar.value = c.bar ?? false;
-  scoreAmin.value = c.scoreAmin;
+  // Accept presets written before the field was renamed (the old key was dropped by serde).
+  const legacy = c as RenderConfig & { scoreAmin?: boolean };
+  scoreAim.value = legacy.scoreAim ?? legacy.scoreAmin ?? false;
   ffmpegThread.value = c.ffmpegThread ?? false;
   render.value = [];
   const list = renderList.value;
@@ -1612,7 +1614,7 @@ async function replacePreset() {
                 <div class="switch-grid">
                   <TipSwitch v-model="background" :label="t('background')" :desc="t('background-desc')" />
                   <TipSwitch v-model="bar" :label="t('bar')" :desc="t('bar-desc')" />
-                  <TipSwitch v-model="scoreAmin" :label="t('score-anim')" :desc="t('score-anim-desc')" />
+                  <TipSwitch v-model="scoreAim" :label="t('score-anim')" :desc="t('score-anim-desc')" />
                 </div>
               </section>
 

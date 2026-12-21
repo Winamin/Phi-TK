@@ -10,7 +10,7 @@ export interface ChartInfo {
 
   aspectRatio: number;
   backgroundDim: number;
-  HoldPartialCover: boolean;
+  holdPartialCover: boolean;
 }
 
 export interface TaskDeviceProgress {
@@ -117,7 +117,7 @@ export interface RenderConfig {
   uiPause: boolean;
   bar: boolean;
   ffmpegThread: boolean;
-  scoreAmin: boolean;
+  scoreAim: boolean;
 }
 
 export interface RPEChart {
