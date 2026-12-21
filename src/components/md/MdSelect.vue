@@ -61,11 +61,35 @@ const options = computed(() =>
 
 const selectedKey = computed(() => (props.modelValue === null || props.modelValue === undefined ? '' : String(props.modelValue)));
 
+// `<mdui-menu>` emits `change` whenever its selection changes — including when
+// `value` is written programmatically (a model or item-list update). Those echoes are
+// indistinguishable from real picks by payload alone, and can even carry a stale echo
+// mid-transition, so only accept a change shortly after the user actually interacts
+// with the control.
+let userActive = false;
+let userActiveTimer: number | undefined;
+function markUserActive() {
+  userActive = true;
+  window.clearTimeout(userActiveTimer);
+  userActiveTimer = window.setTimeout(() => {
+    userActive = false;
+  }, 400);
+}
+
 function onChange(e: Event) {
+  if (!userActive) return;
+  userActive = false;
+  window.clearTimeout(userActiveTimer);
   const key = (e.target as HTMLElement & { value: string }).value;
+  if (key === selectedKey.value) return;
   const match = options.value.find((o) => o.key === key);
-  // Fall back to the raw string when the key is unknown (e.g. after `clearable`).
-  emit('update:modelValue', match ? match.value : key);
+  if (!match) {
+    // Unknown key: only a clearable select can legitimately report '' here.
+    const clearable = attrs.clearable !== undefined && attrs.clearable !== false;
+    if (clearable && key === '') emit('update:modelValue', '');
+    return;
+  }
+  emit('update:modelValue', match.value);
 }
 
 // `<mdui-select>` resolves its display label from its `<mdui-menu-item>` children, so a
@@ -81,7 +105,13 @@ watch(
 </script>
 
 <template>
-  <mdui-select ref="el" :value="selectedKey" @change="onChange">
+  <mdui-select
+    ref="el"
+    :value="selectedKey"
+    @pointerdown="markUserActive"
+    @keydown="markUserActive"
+    @click="markUserActive"
+    @change="onChange">
     <mdui-icon-arrow-drop-down slot="end-icon" aria-hidden="true"></mdui-icon-arrow-drop-down>
     <mdui-menu-item v-for="opt in options" :key="opt.key" :value="opt.key">{{ opt.label }}</mdui-menu-item>
   </mdui-select>

@@ -1323,6 +1323,7 @@ function onLevelChange(e: Event) {
 
 function onModeChange(e: Event) {
   const target = e.target as HTMLElement & { value?: string };
+  if (target.value === mode.value) return;
   if (target.value === 'simple' || target.value === 'detail') {
     mode.value = target.value;
     return;

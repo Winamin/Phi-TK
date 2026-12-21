@@ -1307,6 +1307,14 @@ function applyConfig(c: RenderConfig) {
     applyingConfig = false;
   });
 }
+/** `<mdui-chip>` emits `change` on programmatic `selected` updates too; keep it idempotent. */
+function onRenderChipChange(item: string, e: Event) {
+  const selected = !!(e.target as { selected?: boolean }).selected;
+  const has = render.value.includes(item);
+  if (selected === has) return;
+  render.value = selected ? [...render.value, item] : render.value.filter((x) => x !== item);
+}
+
 defineExpose({ buildConfig, applyConfig });
 
 async function createPreset() {
@@ -1732,11 +1740,7 @@ async function replacePreset() {
                     variant="filter"
                     selectable
                     :selected="render.includes(item)"
-                    @change="
-                      (e: Event) => {
-                        (e.target as any).selected ? render.push(item) : (render = render.filter((x) => x !== item));
-                      }
-                    ">
+                    @change="onRenderChipChange(item, $event)">
                     {{ item }}
                   </mdui-chip>
                 <p class="line-desc">{{ t('render-list-desc') }}</p>

@@ -938,8 +938,11 @@ watch(() => [panelOpen.value, editingChart.value?.aspectWidth, editingChart.valu
 
 function onHoldCoverChange(e: Event) {
   const v = (e.target as HTMLElement & { value?: string }).value;
-  if (v === 'keep') bulkEditData.value.holdCover = null;
-  else bulkEditData.value.holdCover = v === 'on';
+  if (v !== 'keep' && v !== 'on' && v !== 'off') return;
+  const next = v === 'keep' ? null : v === 'on';
+  // The segmented group also emits change for programmatic value updates.
+  if (next === bulkEditData.value.holdCover) return;
+  bulkEditData.value.holdCover = next;
 }
 </script>
 
