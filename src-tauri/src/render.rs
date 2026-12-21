@@ -561,6 +561,7 @@ enum EncoderKind {
     Qsv,
     Amf,
     Vulkan,
+    Dx12,
     Software,
 }
 
@@ -574,6 +575,8 @@ impl EncoderKind {
             Self::Amf
         } else if name.ends_with("_vulkan") {
             Self::Vulkan
+        } else if name.ends_with("_d3d12va") {
+            Self::Dx12
         } else {
             Self::Software
         }
@@ -1881,12 +1884,13 @@ pub async fn main() -> Result<()> {
     let is_vulkan_encoder = encoder_kind == EncoderKind::Vulkan;
     let is_hw_encoder = matches!(
         encoder_kind,
-        EncoderKind::Nvenc | EncoderKind::Qsv | EncoderKind::Amf
+        EncoderKind::Nvenc | EncoderKind::Qsv | EncoderKind::Amf | EncoderKind::Dx12
     );
 
     let ffmpeg_preset = match encoder_kind {
         EncoderKind::Amf => "-quality",
         EncoderKind::Vulkan => "-preset",
+        EncoderKind::Dx12 => "",
         EncoderKind::Software if ffmpeg_encoder == "libaom-av1" => "-cpu-used",
         _ => "-preset",
     };
@@ -1935,6 +1939,7 @@ pub async fn main() -> Result<()> {
             .copied()
             .unwrap_or("default")
             .to_string(),
+        EncoderKind::Dx12 => String::new(),
         EncoderKind::Software if ffmpeg_encoder == "libsvtav1" => {
             speed_table(["12", "12", "10", "8", "6", "4", "2"])
         }
@@ -1948,6 +1953,8 @@ pub async fn main() -> Result<()> {
         info!("  Speed preset: (built-in Vulkan Video encoder; the ffmpeg preset is not used)");
     } else if is_vulkan_encoder {
         info!("  Speed preset: (vulkan encoder takes no preset, ignoring the configured one)");
+    } else if encoder_kind == EncoderKind::Dx12 {
+        info!("  Speed preset: (DX12 encoder takes no preset, ignoring the configured one)");
     } else {
         info!("  Speed preset: {} {}", ffmpeg_preset, ffmpeg_preset_name);
     }
@@ -1958,6 +1965,7 @@ pub async fn main() -> Result<()> {
             EncoderKind::Qsv => "-q",
             EncoderKind::Amf => "-qp_p",
             EncoderKind::Vulkan => "-qp",
+            EncoderKind::Dx12 => "-qp",
             EncoderKind::Software => "-crf",
         }
     } else {
@@ -2115,6 +2123,12 @@ pub async fn main() -> Result<()> {
     if let Some(enc) = &dx {
         out_extra.push_str(&format!(" -pix_fmt {}", enc.pix));
         out_extra.push_str(" -bf 0");
+        // D3D12VA encoders take -rc_mode/-qp; -crf and -preset are ignored.
+        out_extra.push_str(if is_crf {
+            " -rc_mode CQP"
+        } else {
+            " -rc_mode CBR"
+        });
     }
 
     let av1_quality_extra: &str = match ffmpeg_encoder {
@@ -2151,6 +2165,16 @@ pub async fn main() -> Result<()> {
     } else {
         ""
     };
+    let dx_quality: Option<String> = dx.as_ref().map(|_| {
+        if is_crf {
+            encoder_qp(&params.config, vw, vh).to_string()
+        } else {
+            params.config.bitrate.clone()
+        }
+    });
+    let bitrate_arg: &str = dx_quality
+        .as_deref()
+        .unwrap_or(params.config.bitrate.as_str());
     let args2 = if null_sink {
         "-c:v rawvideo -map 0:v:0 -f null".to_string()
     } else if vulkan_video {
@@ -2164,14 +2188,14 @@ pub async fn main() -> Result<()> {
         // Vulkan encoders use -quality rather than the software/NVENC -preset.
         format!(
             "-c:a copy -c:v {} {} {} -map 0:v:0 -map 1:a:0 -shortest {} -async_depth 4 -f {}",
-            ffmpeg_encoder, bitrate_control, params.config.bitrate, out_extra, video_mux,
+            ffmpeg_encoder, bitrate_control, bitrate_arg, out_extra, video_mux,
         )
     } else {
         format!(
             "-c:a copy -c:v {} {} {} {} {} {} -map 0:v:0 -map 1:a:0 -shortest {} -f {}",
             ffmpeg_encoder,
             bitrate_control,
-            params.config.bitrate,
+            bitrate_arg,
             ffmpeg_preset,
             ffmpeg_preset_name,
             out_extra,
