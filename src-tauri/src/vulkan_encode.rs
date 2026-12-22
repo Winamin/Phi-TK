@@ -2032,12 +2032,13 @@ impl VulkanVideoEncoder {
         let frame_num = self.frame_num % MAX_FRAME_NUM;
         let prev_frame_num = self.frame_num.wrapping_sub(1) % MAX_FRAME_NUM;
         let poc: i32 = match self.codec {
-            VulkanVideoCodec::H264 => (self.frame_num * 2) as i32,
+            VulkanVideoCodec::H264 => self.frame_num.wrapping_mul(2) as i32,
             VulkanVideoCodec::H265 => self.frame_num as i32,
             VulkanVideoCodec::AV1 => unreachable!(),
         };
         let prev_poc: i32 = match self.codec {
-            VulkanVideoCodec::H264 => (self.frame_num.wrapping_sub(1) * 2) as i32,
+            // At an IDR frame, the previous POC wraps to -2.
+            VulkanVideoCodec::H264 => self.frame_num.wrapping_sub(1).wrapping_mul(2) as i32,
             VulkanVideoCodec::H265 => self.frame_num.wrapping_sub(1) as i32,
             VulkanVideoCodec::AV1 => unreachable!(),
         };

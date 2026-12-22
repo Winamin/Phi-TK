@@ -26,7 +26,7 @@ use serde::{Deserialize, Serialize};
 use std::{
     cell::Cell,
     collections::VecDeque,
-    io::{BufRead, Write},
+    io::{BufRead, Read, Write},
     ops::DerefMut,
     path::PathBuf,
     process::{Command, Stdio},
@@ -35,12 +35,14 @@ use std::{
         atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
         mpsc, Condvar, Mutex,
     },
-    time::Instant,
+    time::{Duration, Instant},
 };
 use std::{ffi::OsStr, fmt::Write as _};
 use tempfile::NamedTempFile;
 
 const POOL_TARGET_BYTES: usize = 256 << 20;
+const ENCODER_PROBE_TIMEOUT: Duration = Duration::from_secs(15);
+const ENCODER_PROBE_STDERR_LIMIT: usize = 64 << 10;
 
 #[derive(Deserialize, Serialize, Clone)]
 #[serde(rename_all = "camelCase")]
@@ -268,7 +270,7 @@ const V_NV: [&str; 3] = ["h264_nvenc", "hevc_nvenc", "av1_nvenc"];
 const V_QSV: [&str; 3] = ["h264_qsv", "hevc_qsv", "av1_qsv"];
 const V_AMF: [&str; 3] = ["h264_amf", "hevc_amf", "av1_amf"];
 const V_VK: [&str; 3] = ["h264_vulkan", "hevc_vulkan", "av1_vulkan"];
-const ENCODER_NAMES: [&str; 13] = [
+const ENCODER_NAMES: [&str; 16] = [
     "h264_nvenc",
     "hevc_nvenc",
     "av1_nvenc",
@@ -281,7 +283,10 @@ const ENCODER_NAMES: [&str; 13] = [
     "h264_vulkan",
     "hevc_vulkan",
     "av1_vulkan",
+    "libx264",
+    "libx265",
     "libsvtav1",
+    "libaom-av1",
 ];
 
 #[derive(Clone, Copy, Default)]
@@ -469,7 +474,8 @@ impl VulkanProbeGuard {
 fn probe_encoder(ffmpeg: &Path, encoder: &str, dx: Option<DxEncoder>) -> Result<(bool, String)> {
     let _vulkan_guard =
         (dx.is_none() && encoder.ends_with("_vulkan")).then(VulkanProbeGuard::acquire);
-    let mut cmd = Command::new(ffmpeg);
+    let mut cmd = cmd_hidden(ffmpeg);
+    cmd.args(["-nostdin"]);
     if let Some(enc) = dx {
         let device = format!("{}={}", enc.hw, DX_DEVICE);
         cmd.args([
@@ -534,15 +540,81 @@ fn probe_encoder(ffmpeg: &Path, encoder: &str, dx: Option<DxEncoder>) -> Result<
         ]);
     }
 
-    let output = cmd
-        .stdout(Stdio::piped())
+    run_encoder_probe(cmd, encoder, ENCODER_PROBE_TIMEOUT)
+}
+
+fn run_encoder_probe(mut cmd: Command, encoder: &str, timeout: Duration) -> Result<(bool, String)> {
+    let mut child = cmd
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
         .stderr(Stdio::piped())
-        .output()
+        .spawn()
         .with_context(|| format!("Failed to start encoder test for {}", encoder))?;
-    Ok((
-        output.status.success(),
-        String::from_utf8_lossy(&output.stderr).into_owned(),
-    ))
+    let mut stderr = child
+        .stderr
+        .take()
+        .context("Failed to capture encoder probe output")?;
+    let stderr_reader = match std::thread::Builder::new()
+        .name(format!("encoder-probe-stderr-{encoder}"))
+        .spawn(move || {
+            let mut captured = Vec::with_capacity(ENCODER_PROBE_STDERR_LIMIT);
+            let mut chunk = [0u8; 4096];
+            loop {
+                let Ok(read) = stderr.read(&mut chunk) else {
+                    break;
+                };
+                if read == 0 {
+                    break;
+                }
+                let remaining = ENCODER_PROBE_STDERR_LIMIT.saturating_sub(captured.len());
+                captured.extend_from_slice(&chunk[..read.min(remaining)]);
+            }
+            captured
+        }) {
+        Ok(reader) => reader,
+        Err(error) => {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(error).context("Failed to start encoder probe output reader");
+        }
+    };
+
+    let deadline = Instant::now() + timeout;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break Some(status),
+            Ok(None) if Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(25));
+            }
+            Ok(None) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                break None;
+            }
+            Err(error) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = stderr_reader.join();
+                return Err(error)
+                    .with_context(|| format!("Failed while testing encoder {}", encoder));
+            }
+        }
+    };
+    let stderr = stderr_reader
+        .join()
+        .map_err(|_| anyhow::anyhow!("Encoder probe output reader panicked"))?;
+    let stderr = String::from_utf8_lossy(&stderr).into_owned();
+    match status {
+        Some(status) => Ok((status.success(), stderr)),
+        None => Ok((
+            false,
+            format!(
+                "Encoder test timed out after {} seconds.\n{}",
+                timeout.as_secs_f64(),
+                stderr
+            ),
+        )),
+    }
 }
 
 fn probe_dx(ffmpeg: &Path, enc: DxEncoder) -> bool {
@@ -943,8 +1015,13 @@ impl Nv12Pipe {
 }
 
 impl FramePipeline {
+    fn pool_size(frame_size: usize) -> usize {
+        // One frame is the minimum working set even if it exceeds the target.
+        (POOL_TARGET_BYTES / frame_size.max(1)).clamp(1, 32)
+    }
+
     fn new(frame_size: usize) -> Self {
-        let pool_size = (POOL_TARGET_BYTES / frame_size.max(1)).clamp(8, 32);
+        let pool_size = Self::pool_size(frame_size);
         let mut pool: Vec<Vec<u8>> = (0..pool_size).map(|_| vec![0u8; frame_size]).collect();
         let pool_addrs = pool.iter_mut().map(|b| b.as_mut_ptr() as usize).collect();
         Self {
@@ -1112,6 +1189,16 @@ pub async fn main() -> Result<()> {
     let mut line = String::new();
     stdin.read_line(&mut line)?;
     let mut params: RenderParams = serde_json::from_str(line.trim())?;
+    if params.config.fps == 0 {
+        bail!("FPS must be greater than zero");
+    }
+    let (requested_width, requested_height) = params.config.resolution;
+    if requested_width == 0 || requested_height == 0 {
+        bail!("Render dimensions must be greater than zero");
+    }
+    if !params.info.aspect_ratio.is_finite() || params.info.aspect_ratio <= 0.0 {
+        bail!("Chart aspect ratio must be finite and greater than zero");
+    }
 
     line.clear();
     stdin.read_line(&mut line)?;
@@ -1146,6 +1233,16 @@ pub async fn main() -> Result<()> {
             ow, oh, vw, vh, target_aspect
         );
     }
+    if vw == 0 || vh == 0 {
+        bail!("Aspect-ratio adjusted dimensions must be greater than zero");
+    }
+    let viewport_width = i32::try_from(vw).context("Render width exceeds the viewport limit")?;
+    let viewport_height = i32::try_from(vh).context("Render height exceeds the viewport limit")?;
+    let frame_size = (vw as usize)
+        .checked_mul(vh as usize)
+        .and_then(|pixels| pixels.checked_mul(4))
+        .filter(|bytes| *bytes <= isize::MAX as usize)
+        .context("Render frame size exceeds the addressable buffer size")?;
 
     // H.264 hardware encoders reject anything above 4096x4096 (NVENC reports
     // "No capable devices found", Vulkan H.264 caps maxCodedExtent at
@@ -1490,11 +1587,37 @@ pub async fn main() -> Result<()> {
     let want_vulkan_av1 = params.config.video_codec == "av1" && params.config.encoder == "vulkan";
     let want_vulkan_hevc = params.config.video_codec == "hevc"
         && matches!(params.config.encoder.as_str(), "auto" | "vulkan");
-    let want_vulkan_video = params.config.hardware_accel
+    let requested_vulkan_video = params.config.hardware_accel
         && (want_vulkan_av1
             || want_vulkan_hevc
             || (params.config.video_codec == "h264"
                 && matches!(params.config.encoder.as_str(), "auto" | "vulkan")));
+    let even_dims = vw % 2 == 0 && vh % 2 == 0;
+    let mut want_vulkan_video = requested_vulkan_video && even_dims;
+    if requested_vulkan_video && !even_dims {
+        warn!("Vulkan Video requires even frame dimensions; falling back to FFmpeg");
+    }
+    let yuv_count = if !even_dims {
+        0
+    } else if want_vulkan_video && want_vulkan_av1 {
+        1
+    } else {
+        2
+    };
+    let yuvs = match (0..yuv_count)
+        .map(|_| YuvTarget::new(vw, vh))
+        .collect::<Result<Vec<_>>>()
+    {
+        Ok(yuvs) => yuvs,
+        Err(error) => {
+            warn!(
+                "YUV target initialization failed; falling back to FFmpeg RGBA input: {:#}",
+                error
+            );
+            want_vulkan_video = false;
+            Vec::new()
+        }
+    };
     let mut video_context = if want_vulkan_video {
         if want_vulkan_av1 {
             crate::vulkan_video::VideoContext::new_av1(vw, vh, qp, 16)
@@ -1563,16 +1686,11 @@ pub async fn main() -> Result<()> {
         }
     }
 
-    let even_dims = vw % 2 == 0 && vh % 2 == 0;
-    let rgba_frame_bytes = vw as u64 * vh as u64 * 4;
+    let rgba_frame_bytes = frame_size as u64;
     let nv12_frame_bytes = vw as u64 * vh as u64 * 3 / 2;
     // Vulkan H.264/HEVC encode straight from offscreen frames and need the
     // same double-buffered YUV/MSAA targets as the ffmpeg NV12 readback path.
     let vulkan_offscreen = vulkan_video && !vulkan_av1 && even_dims;
-    let yuv_count = if even_dims && !vulkan_av1 { 2 } else { 1 };
-    let yuvs: Vec<YuvTarget> = (0..yuv_count)
-        .filter_map(|_| YuvTarget::new(vw, vh).ok())
-        .collect();
     let nv12_readback_slots = ((96u64 << 20) / nv12_frame_bytes.max(1)).clamp(8, 24) as usize;
     let mut ffmpeg_nv12 = if !vulkan_video && yuvs.len() == 2 {
         match crate::vulkan_readback::Nv12Readback::new(vw, vh, nv12_readback_slots) {
@@ -1631,7 +1749,7 @@ pub async fn main() -> Result<()> {
     )
     .await?;
     main.top_level = false;
-    main.viewport = Some((0, 0, vw as _, vh as _));
+    main.viewport = Some((0, 0, viewport_width, viewport_height));
 
     my_time.set(0.);
     main.update()?;
@@ -1710,11 +1828,21 @@ pub async fn main() -> Result<()> {
         }
     }
 
-    if !vulkan_video {
-        if let Ok((ok, err)) = probe_encoder(Path::new(&ffmpeg), "libsvtav1", None) {
-            encoder_availability.set("libsvtav1", ok);
-            if !ok {
-                hw_errors.push(format!("libsvtav1 test failed:\n{}", err.trim()));
+    let software_names: &[&str] = match params.config.video_codec.as_str() {
+        "hevc" => &["libx265"],
+        "av1" => &["libsvtav1", "libaom-av1"],
+        _ => &["libx264"],
+    };
+    for &name in software_names.iter().filter(|_| !vulkan_video) {
+        match probe_encoder(Path::new(&ffmpeg), name, None) {
+            Ok((ok, err)) => {
+                encoder_availability.set(name, ok);
+                if !ok {
+                    hw_errors.push(format!("{} test failed:\n{}", name, err.trim()));
+                }
+            }
+            Err(error) => {
+                hw_errors.push(format!("{} test failed to run: {}", name, error));
             }
         }
     }
@@ -1798,34 +1926,35 @@ pub async fn main() -> Result<()> {
             );
         }
     }
-    let software: &[(&str, bool)] = match params.config.video_codec.as_str() {
-        "hevc" => &[("libx265", true)],
-        "av1" => &[
-            ("libsvtav1", encoder_availability.get("libsvtav1")),
-            ("libaom-av1", true),
-        ],
-        _ => &[("libx264", true)],
-    };
-    let mut candidates: Vec<(&str, bool)> = vendor_order
+    let ffmpeg_candidate = vendor_order
         .iter()
         .map(|&i| vendor_groups[i][codec_idx])
-        .map(|name| (name, encoder_availability.get(name)))
-        .collect();
-    candidates.extend_from_slice(software);
-
-    let mut ffmpeg_encoder = candidates
-        .iter()
-        .find(|(_, available)| *available)
-        .map(|&(name, _)| name)
-        .expect("At least one software encoder is available.");
+        .chain(software_names.iter().copied())
+        .find(|name| encoder_availability.get(name));
 
     let dx_selected = match encoder_type {
         "dx12" => dx_selected,
-        _ => dx_selected.filter(|_| matches!(ffmpeg_encoder, "libx264" | "libx265" | "libaom-av1")),
+        _ => dx_selected.filter(|_| {
+            matches!(
+                ffmpeg_candidate,
+                None | Some("libx264" | "libx265" | "libaom-av1")
+            )
+        }),
     };
-    if let Some(enc) = &dx_selected {
-        ffmpeg_encoder = enc.name;
-    }
+    let ffmpeg_encoder = if vulkan_video {
+        "copy"
+    } else {
+        dx_selected
+            .map(|encoder| encoder.name)
+            .or(ffmpeg_candidate)
+            .with_context(|| {
+                format!(
+                    "FFmpeg has no usable encoder for {}.\n{}",
+                    params.config.video_codec,
+                    hw_errors.join("\n")
+                )
+            })?
+    };
 
     if vulkan_video {
         info!("  (encoder probing skipped: the built-in Vulkan Video encoder produces the stream)");
@@ -1870,7 +1999,7 @@ pub async fn main() -> Result<()> {
         info!(
             "  Note: AV1 uses the CPU encoder (SVT-AV1) because hardware AV1 quality is clearly weaker."
         );
-        info!("  Note: it is much slower 閳?select the nvenc/amf encoder explicitly if you want speed.");
+        info!("  Note: it is much slower. Select the NVENC or AMF encoder explicitly if you want speed.");
     }
     info!("=========================");
 
@@ -2229,8 +2358,6 @@ pub async fn main() -> Result<()> {
 
     let video_stderr =
         drain_stderr_with_progress(proc.stderr.take().unwrap(), ffmpeg_frames.clone());
-
-    let frame_size = rgba_frame_bytes as usize;
 
     let mut ffmpeg_stdin = Some(proc.stdin.take().unwrap());
     let keyframe_interval = fps.saturating_mul(KEYFRAME_INTERVAL_SECS).max(1) as u64;
@@ -2813,4 +2940,54 @@ void main() {
     float v = (128.0 + 224.0 * (0.5 * c.r - 0.454153 * c.g - 0.045847 * c.b)) / 255.0;
     FragColor = vec4(u, v, 0.0, 1.0);
 }"#;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rgba_pool_scales_down_for_large_frames() {
+        for (width, height) in [(1920, 1080), (3840, 2160), (7680, 4320)] {
+            let frame_size = width * height * 4;
+            let count = FramePipeline::pool_size(frame_size);
+            assert!((1..=32).contains(&count));
+            assert!(count * frame_size <= POOL_TARGET_BYTES);
+        }
+        assert_eq!(FramePipeline::pool_size(7680 * 4320 * 4), 2);
+        assert_eq!(FramePipeline::pool_size(POOL_TARGET_BYTES + 1), 1);
+    }
+
+    #[cfg(windows)]
+    fn probe_command(script: &str) -> Command {
+        let mut command = cmd_hidden("powershell");
+        command.args(["-NoProfile", "-NonInteractive", "-Command", script]);
+        command
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn encoder_probe_reports_failures_and_drains_large_stderr() -> Result<()> {
+        let command = probe_command(
+            "[Console]::Error.Write(('x' * 131072)); [Console]::Error.Write('finished'); exit 7",
+        );
+        let (available, stderr) = run_encoder_probe(command, "fixture", Duration::from_secs(10))?;
+        assert!(!available);
+        assert_eq!(stderr.len(), ENCODER_PROBE_STDERR_LIMIT);
+        assert!(stderr.bytes().all(|byte| byte == b'x'));
+        Ok(())
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn encoder_probe_terminates_a_stalled_process() -> Result<()> {
+        let command =
+            probe_command("[Console]::Error.Write('probe started'); Start-Sleep -Seconds 30");
+        let start = Instant::now();
+        let (available, stderr) = run_encoder_probe(command, "fixture", Duration::from_secs(2))?;
+        assert!(!available);
+        assert!(stderr.contains("timed out"));
+        assert!(start.elapsed() < Duration::from_secs(10));
+        Ok(())
+    }
 }
