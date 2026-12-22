@@ -3,8 +3,9 @@ en:
   resolution: Resolution
   resolution-custom: Custom
   resolution-custom-label: Custom Resolution
-  resolution-custom-hint: 'Width x height, e.g. 3440x1440'
+  resolution-custom-hint: 'Width x height, with each dimension at least 1, e.g. 3440x1440'
   resolution-invalid: 'Enter a valid resolution with positive integer dimensions, e.g. 3440x1440'
+  fps-invalid: 'Enter a valid positive whole-number frame rate'
   resolution-desc: Presets cover common sizes; pick Custom to type your own
   fps-desc: Higher frame rates look smoother and make larger files
   encoder-select-desc: Auto prefers a hardware encoder
@@ -143,6 +144,9 @@ zh-CN:
   resolution: 分辨率
   resolution-custom: 自定义
   resolution-custom-label: 自定义分辨率
+  resolution-custom-hint: 宽×高，每个尺寸至少为 1，例如 3440x1440
+  resolution-invalid: 请输入有效的正整数分辨率，例如 3440x1440
+  fps-invalid: 请输入有效的正整数帧率
   resolution-desc: 预设覆盖常见尺寸，选「自定义」可手动输入
   fps-desc: 帧率越高越流畅，文件也越大
   encoder-select-desc: 自动会优先使用硬件编码
@@ -1220,6 +1224,11 @@ async function buildConfig(): Promise<RenderConfig | null> {
     toast(t('resolution-invalid'), 'error');
     return null;
   }
+  const fpsValue = Number(fps.value);
+  if (!Number.isInteger(fpsValue) || fpsValue < 1 || fpsValue > 0xffffffff) {
+    toast(t('fps-invalid'), 'error');
+    return null;
+  }
   if (!validateFields(form.value)) {
     toast(t('has-error'), 'error');
     return null;
@@ -1235,7 +1244,7 @@ async function buildConfig(): Promise<RenderConfig | null> {
     flidX: flidX.value,
     chartRatio: chartRatio.value,
     bufferSize: bufferSize.value,
-    fps: parseInt(fps.value),
+    fps: fpsValue,
     hardwareAccel: hwAccel.value,
     multiGpu: multiGpu.value,
     videoCodec: videoCodec.value,
@@ -1529,11 +1538,11 @@ async function replacePreset() {
                 </div>
                 <div v-if="customResolution" class="setting-line">
                   <span class="line-label">{{ t('resolution-custom-label') }}</span>
-                  <MdTextField v-model="resolution" variant="outlined" :label="t('resolution-custom-label')" placeholder="3440x1440" required />
+                  <MdTextField v-model="resolution" variant="outlined" :label="t('resolution-custom-label')" :helper="t('resolution-custom-hint')" placeholder="3440x1440" required />
                 </div>
                 <div class="setting-line">
                   <span class="line-label">{{ t('fps') }}</span>
-                  <MdTextField v-model="fps" variant="outlined" inputmode="numeric" :label="t('fps')" class="line-num" />
+                  <MdTextField v-model="fps" variant="outlined" type="number" min="1" :max="0xffffffff" step="1" :label="t('fps')" class="line-num" required />
                   <span class="line-desc">{{ t('fps-desc') }}</span>
                 </div>
               </section>
