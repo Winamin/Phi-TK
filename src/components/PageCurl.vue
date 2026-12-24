@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref, useId } from 'vue';
+import { advanceSpring } from '@/motion';
 
 const props = withDefaults(
   defineProps<{
@@ -9,13 +10,13 @@ const props = withDefaults(
     duration: number;
     delay?: number;
     direction?: 1 | -1;
-    startSpacing?: { x: number; y: number };
+    startOffset: { x: number; y: number };
+    origin?: { side: 'top' | 'right'; x: number; y: number };
     fastForward?: boolean;
   }>(),
   {
     delay: 0,
     direction: 1,
-    startSpacing: () => ({ x: 8, y: 8 }),
     fastForward: false,
   },
 );
@@ -48,16 +49,16 @@ function clamp01(v: number): number {
 function stripShading(angle: number) {
   const entryRamp = clamp01(angle / (0.12 * Math.PI));
   const spec =
-    0.16 *
+    0.12 *
     Math.exp(-Math.pow((angle - 0.25 * Math.PI) / (0.15 * Math.PI), 2)) *
     entryRamp;
 
   const core =
-    0.34 *
+    0.24 *
     Math.exp(-Math.pow((angle - 0.64 * Math.PI) / (0.27 * Math.PI), 2)) *
     clamp01((angle - 0.08 * Math.PI) / (0.28 * Math.PI));
-  const underside = 0.08 * clamp01((angle - 0.55 * Math.PI) / (0.45 * Math.PI));
-  const dark = Math.min(0.42, Math.max(core, underside));
+  const underside = 0.06 * clamp01((angle - 0.55 * Math.PI) / (0.45 * Math.PI));
+  const dark = Math.min(0.30, Math.max(core, underside));
 
   return {
     light: spec.toFixed(3),
@@ -152,33 +153,47 @@ onMounted(() => {
   const baseFilter = computedPage.filter;
   const movingFilter = (baseFilter === 'none' ? '' : baseFilter + ' ') + 'url(#' + motionFilterId + ')';
 
-  // Diagonal turn: the sheet sweeps along the card diagonal from the bottom-left
-  // corner toward the top-right corner, curling around the perpendicular axis.
-  const length = Math.hypot(width, height);
-  const cos = width / length;
-  const sin = -height / length;
-  const curlRotate = `${((Math.atan2(height, width) * 180) / Math.PI).toFixed(3)}deg`;
-  root.value!.style.setProperty('--curl-top', `${height}px`);
-  root.value!.style.setProperty('--curl-rotate', `-${curlRotate}`);
+  // Project the card onto the outward normal through the clicked edge. The
+  // same clipping and cylinder geometry then works for top and side turns.
+  const origin = props.origin;
+  const normalX = origin ? (origin.x - 0.5) * width : width;
+  const normalY = origin ? (origin.y - 0.5) * height : -height;
+  const magnitude = Math.hypot(normalX, normalY) || 1;
+  const cos = normalX / magnitude;
+  const sin = normalY / magnitude;
+  const corners: [number, number][] = [[0, 0], [width, 0], [width, height], [0, height]];
+  const projected = corners.map(([x, y]) => ({ u: cos * x + sin * y, v: -sin * x + cos * y }));
+  const minU = Math.min(...projected.map((point) => point.u));
+  const length = Math.max(...projected.map((point) => point.u)) - minU;
+  const curlRotate = `${((Math.atan2(sin, cos) * 180) / Math.PI).toFixed(3)}deg`;
+  root.value!.style.setProperty('--curl-left', `${cos * minU}px`);
+  root.value!.style.setProperty('--curl-top', `${sin * minU}px`);
+  root.value!.style.setProperty('--curl-rotate', curlRotate);
 
-  /** Cross-section of the upright card at paper coordinate `u` along the diagonal. */
+  /** Cross-section of the upright card at paper coordinate `u` along the turn normal. */
   function crossSection(u: number) {
-    const q = Math.min(length, Math.max(0, u));
-    const vMin = Math.max((-width * q) / height, (height * (q - length)) / width);
-    const vMax = Math.min((width * (length - q)) / height, (height * q) / width);
-    return { vMin, len: Math.max(0, vMax - vMin) };
+    const q = Math.min(length, Math.max(0, u)) + minU;
+    const intersections: number[] = [];
+    for (let i = 0; i < projected.length; i++) {
+      const a = projected[i];
+      const b = projected[(i + 1) % projected.length];
+      if (Math.abs(a.u - b.u) < 1e-6) {
+        if (Math.abs(q - a.u) < 1e-6) intersections.push(a.v, b.v);
+        continue;
+      }
+      const t = (q - a.u) / (b.u - a.u);
+      if (t >= 0 && t <= 1) intersections.push(a.v + t * (b.v - a.v));
+    }
+    const vMin = intersections.length ? Math.min(...intersections) : 0;
+    const vMax = intersections.length ? Math.max(...intersections) : 0;
+    return { vMin, len: vMax - vMin };
   }
 
   /** Clip the upright page to the half-plane u <= q (page-local pixels). */
   function flatClip(q: number): string {
     if (q >= length - 0.1) return '';
-    const poly: [number, number][] = [
-      [0, 0],
-      [width, 0],
-      [width, height],
-      [0, height],
-    ];
-    const edge = (pt: [number, number]) => width * pt[0] + height * (height - pt[1]) - q * length;
+    const poly = corners;
+    const edge = (pt: [number, number]) => cos * pt[0] + sin * pt[1] - minU - q;
     const out: [number, number][] = [];
     for (let i = 0; i < 4; i++) {
       const a = poly[i];
@@ -194,29 +209,27 @@ onMounted(() => {
     return out.length ? `polygon(${out.map(([x, y]) => `${x.toFixed(2)}px ${y.toFixed(2)}px`).join(', ')})` : 'inset(0 100% 0 0)';
   }
 
-  /** Place an upright box at local diagonal coordinates (u, v). */
+  /** Place an upright box at local paper coordinates (u, v). */
   function diagonalFrame(u: number, v: number): string {
-    const x = (width * u + height * v) / length;
-    const y = height + (-height * u + width * v) / length;
-    return `translate3d(${x.toFixed(2)}px, ${y.toFixed(2)}px, 0) rotate(-${curlRotate})`;
+    const x = cos * (u + minU) - sin * v;
+    const y = sin * (u + minU) + cos * v;
+    return `translate3d(${x.toFixed(2)}px, ${y.toFixed(2)}px, 0) rotate(${curlRotate})`;
   }
 
   const dir = props.direction;
   const depthFront = Math.min(FAN_LAYERS, props.index);
   const depthRear = Math.min(FAN_LAYERS, props.count - props.index);
-  const sx = props.startSpacing.x;
-  const sy = props.startSpacing.y;
 
   // Forward starts from the current (possibly peeked) fan spacing and settles to resting spacing.
   // Backward starts from the current (possibly peeked) rear fan spacing and lands at resting front spacing.
-  const frontX = depthFront * (dir > 0 ? sx : FAN_STEP);
-  const frontY = -depthFront * (dir > 0 ? sy : FAN_STEP);
-  const rearX = depthRear * (dir > 0 ? FAN_STEP : sx);
-  const rearY = -depthRear * (dir > 0 ? FAN_STEP : sy);
+  const frontX = dir > 0 ? props.startOffset.x : depthFront * FAN_STEP;
+  const frontY = dir > 0 ? props.startOffset.y : -depthFront * FAN_STEP;
+  const rearX = dir > 0 ? depthRear * FAN_STEP : props.startOffset.x;
+  const rearY = dir > 0 ? -depthRear * FAN_STEP : props.startOffset.y;
 
   // Outer-most sheet (index = 0) wraps with the largest radius so stacked turning sheets never intersect.
   const outerLayer = Math.min(4, props.count - 1 - props.index);
-  const maxRadius = Math.min(width * 0.078, 66) + outerLayer * 4;
+  const maxRadius = Math.min(Math.min(width, height) * 0.065, 52) + outerLayer * 3;
 
   let lastBlurAttr = '';
 
@@ -254,11 +267,11 @@ onMounted(() => {
       page.style.clipPath = 'inset(0 100% 0 0)';
     }
 
-    // Subtle horizontal shutter blur proportional to real linear velocity (px/ms).
-    const speedPxPerMs = width * Math.abs(progressSpeed);
-    const blur = Math.min(3.2, speedPxPerMs * 0.68);
+    // Subtle shutter blur follows the turn normal and real linear velocity (px/ms).
+    const speedPxPerMs = length * Math.abs(progressSpeed);
+    const blur = Math.min(1.0, speedPxPerMs * 0.24);
     if (blur > 0.14 && flatWidth > 0.25) {
-      const attr = `${blur.toFixed(2)} ${(blur * 0.05).toFixed(2)}`;
+      const attr = `${(blur * Math.abs(cos)).toFixed(2)} ${(blur * Math.abs(sin)).toFixed(2)}`;
       if (attr !== lastBlurAttr) {
         motionBlur.value!.setAttribute('stdDeviation', attr);
         lastBlurAttr = attr;
@@ -337,7 +350,7 @@ onMounted(() => {
       creaseEl.style.width = `${shadowW.toFixed(1)}px`;
       creaseEl.style.height = `${section.len.toFixed(1)}px`;
       creaseEl.style.transform = diagonalFrame(uStart, section.vMin + vOff);
-      creaseEl.style.opacity = (lift * 0.85).toFixed(3);
+      creaseEl.style.opacity = (lift * 0.65).toFixed(3);
     } else {
       creaseEl.style.opacity = '0';
     }
@@ -348,7 +361,7 @@ onMounted(() => {
       const section = crossSection(bend - flatWidth);
       edgeEl.style.height = `${section.len.toFixed(1)}px`;
       edgeEl.style.transform = diagonalFrame(uStart, section.vMin + vOff);
-      edgeEl.style.opacity = (lift * 0.85).toFixed(3);
+      edgeEl.style.opacity = (lift * 0.65).toFixed(3);
     } else {
       edgeEl.style.opacity = '0';
     }
@@ -359,13 +372,16 @@ onMounted(() => {
 
   let virtualElapsed = 0;
   let lastTime: number | undefined;
+  let playback = { position: 1, velocity: 0 };
 
   function tick(time: number) {
     if (finished) return;
     const dt = lastTime === undefined ? 0 : Math.min(48, Math.max(0, time - lastTime));
     lastTime = time;
-    const rate = props.fastForward ? 1.85 : 1;
-    virtualElapsed += dt * rate;
+    const previousRate = playback.position;
+    playback = advanceSpring(playback, props.fastForward ? 1.85 : 1, dt / 1000, 50, 1);
+    const rate = playback.position;
+    virtualElapsed += dt * (previousRate + rate) * 0.5;
 
     const local = virtualElapsed - props.delay;
     if (local <= 0) {
@@ -403,7 +419,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div ref="root" class="page-curl" aria-hidden="true" inert>
+  <div ref="root" class="page-curl" :data-turn-origin="origin?.side ?? 'rail'" aria-hidden="true" inert>
     <svg class="curl-filters" xmlns="http://www.w3.org/2000/svg" width="0" height="0">
       <defs>
         <filter :id="motionFilterId" x="-10%" y="-10%" width="120%" height="120%" color-interpolation-filters="sRGB">
@@ -468,7 +484,7 @@ onBeforeUnmount(() => {
 .curl-rear .curl-frame {
   position: absolute;
   top: var(--curl-top, 0px);
-  left: 0;
+  left: var(--curl-left, 0px);
   width: 0;
   height: 0;
   transform-origin: 0 0;
@@ -478,7 +494,7 @@ onBeforeUnmount(() => {
 .curl-slice {
   position: absolute;
   top: var(--curl-top, 0px);
-  left: 0;
+  left: var(--curl-left, 0px);
   width: 0;
   height: 0;
   transform-origin: 0 0;

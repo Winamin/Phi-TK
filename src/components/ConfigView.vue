@@ -291,10 +291,12 @@ import { convertFileSrc, invoke } from '@tauri-apps/api/core';
 import { open } from '@tauri-apps/plugin-dialog';
 import { toast, anyFilter, toastError, validateFields } from '@/common';
 import { getMsaaSupport } from '@/msaa';
+import { advanceSpring } from '@/motion';
 import type { RenderConfig } from '@/model';
 import CardCrumb from './CardCrumb.vue';
 import CardSearch from './CardSearch.vue';
 import PageCurl from './PageCurl.vue';
+import ConfigReveal from './ConfigReveal.vue';
 import TipSwitch from './TipSwitch.vue';
 import MdSelect from './md/MdSelect.vue';
 import MdSlider from './md/MdSlider.vue';
@@ -388,17 +390,24 @@ function applySearch() {
 
 watch([search, activeCategory], applySearch, { flush: 'post' });
 
-// Forward turns peel crossed sheets right and tuck them behind the stack;
-// backward turns uncurl crossed sheets out from behind the right edge onto the front.
-const SINGLE_TURN_DURATION = 380;
+// Forward turns peel sheets outward and tuck them behind the stack.
+// Backward turns uncurl sheets from behind the clicked edge onto the front.
+const SINGLE_TURN_DURATION = 340;
 type CategoryKey = (typeof categories)[number]['key'];
-type TurningSheet = { key: CategoryKey; page: HTMLElement; delay: number };
+type TurnOrigin = { side: 'top' | 'right'; x: number; y: number };
+type TurningSheet = {
+  key: CategoryKey;
+  page: HTMLElement;
+  delay: number;
+  startOffset: { x: number; y: number };
+};
 
 const turningKeys = ref<CategoryKey[]>([]);
 const underlayKey = ref<CategoryKey | null>(null);
 const turnDirection = ref<1 | -1>(1);
 const turnDuration = ref(SINGLE_TURN_DURATION);
-const turnStartSpacing = ref({ x: 8, y: 8 });
+const turnOrigin = ref<TurnOrigin>();
+let queuedOrigin: TurnOrigin | undefined;
 const queuedCategory = ref<CategoryKey | null>(null);
 const turningPages = shallowRef<TurningSheet[]>([]);
 const finishedPages = new Set<CategoryKey>();
@@ -419,10 +428,11 @@ function cardClasses(key: string) {
   };
 }
 
-function selectCategory(key: CategoryKey) {
+function selectCategory(key: CategoryKey, origin?: TurnOrigin) {
   if (isTurning.value) {
     // Coalesce rapid clicks and fast-forward the active turn instead of dropping input.
     queuedCategory.value = key === activeCategory.value ? null : key;
+    queuedOrigin = origin;
     return;
   }
   if (key === activeCategory.value) return;
@@ -433,35 +443,39 @@ function selectCategory(key: CategoryKey) {
   const count = Math.abs(to - from);
   const cards = form.value?.querySelectorAll<HTMLElement>('.category-card');
 
-  // Ordered from front-most (outer-most, index 0) to inner-most:
-  // forward: [from, from+1, ..., to-1]; backward: [to, to+1, ..., from-1].
-  const stagger = count > 1 ? Math.min(46, Math.round(135 / (count - 1))) : 0;
-  const sheetDuration = count === 1 ? SINGLE_TURN_DURATION : Math.max(310, 360 - count * 8);
-  const crossed: TurningSheet[] = Array.from({ length: count }, (_, i) => {
-    const index = direction > 0 ? from + i : to + i;
-    const delay = direction > 0 ? i * stagger : (count - 1 - i) * stagger;
-    return { key: categories[index].key, page: cards?.[index], delay };
+  // Keep at most two representative sheets, ordered outermost to innermost,
+  // so long jumps take the same time and rendering budget as adjacent turns.
+  const indices = direction > 0 ? [from, from + 1] : [to, from - 1];
+  if (count === 1) indices.length = 1;
+  const stagger = count > 1 ? 32 : 0;
+  const sheetDuration = SINGLE_TURN_DURATION;
+  const crossed: TurningSheet[] = indices.map((index, i) => {
+    const page = cards?.[index];
+    const transform = page ? new DOMMatrixReadOnly(getComputedStyle(page).transform) : new DOMMatrixReadOnly();
+    const delay = direction > 0 ? i * stagger : (indices.length - 1 - i) * stagger;
+    return { key: categories[index].key, page, delay, startOffset: { x: transform.m41, y: transform.m42 } };
   }).filter((sheet): sheet is TurningSheet => Boolean(sheet.page));
 
-  // Snapshot the live fan spacing before clearing peek so clicks from the rim launch seamlessly.
-  const startSpacing = { ...fanSpacing.value };
+  // Read computed transforms before changing classes or the hover target.
+  window.clearTimeout(peekTimer);
+  peekTimer = undefined;
   hit.value = null;
   activeCategory.value = key;
   if (reducedMotion.value || !crossed.length) return;
 
   turnDirection.value = direction;
   turnDuration.value = sheetDuration;
-  turnStartSpacing.value = startSpacing;
+  turnOrigin.value = origin;
   turningPages.value = crossed;
   finishedPages.clear();
   turningKeys.value = crossed.map((sheet) => sheet.key);
-  // Forward reveals `to` as the stationary underlay; backward keeps `from` anchored underneath
-  // at (0, 0) while returning sheets wrap cleanly around its right edge, then fans it back on finish.
+  // Forward reveals the destination. Backward keeps the source anchored
+  // underneath the returning sheets, then fans it back on completion.
   underlayKey.value = direction > 0 ? key : categories[from].key;
 
   // The curl normally completes the turn; this also releases a hidden webview
   // whose animation frames have been suspended.
-  const totalDuration = sheetDuration + (count - 1) * stagger;
+  const totalDuration = sheetDuration + (crossed.length - 1) * stagger;
   turnTimer = window.setTimeout(finishPageTurn, totalDuration + 180);
 }
 
@@ -473,11 +487,13 @@ function finishPageTurn() {
   turningPages.value = [];
   finishedPages.clear();
   const next = queuedCategory.value;
+  const origin = queuedOrigin;
   queuedCategory.value = null;
+  queuedOrigin = undefined;
   if (next) {
     // Flush the previous animation classes before starting another turn.
     void nextTick(() => {
-      if (form.value?.isConnected) selectCategory(next);
+      if (form.value?.isConnected) selectCategory(next, origin);
     });
   }
 }
@@ -489,7 +505,13 @@ function onPageTurnFinish(key: CategoryKey) {
 
 function onMotionPreferenceChange(event: MediaQueryListEvent) {
   reducedMotion.value = event.matches;
-  if (event.matches && isTurning.value) finishPageTurn();
+  if (event.matches) {
+    window.clearTimeout(peekTimer);
+    peekTimer = undefined;
+    hit.value = null;
+    if (isTurning.value) finishPageTurn();
+    updateIndicator();
+  }
 }
 
 function cardDepth(key: string) {
@@ -501,15 +523,9 @@ function cardDepth(key: string) {
 
   const turningIndex = turningKeys.value.indexOf(key as CategoryKey);
   if (turningIndex >= 0) {
-    const startDepth =
-      turnDirection.value > 0
-        ? Math.min(FAN_LAYERS, turningIndex)
-        : Math.min(FAN_LAYERS, turningKeys.value.length - turningIndex);
-    const sx = turnStartSpacing.value.x;
-    const sy = turnStartSpacing.value.y;
+    // PageCurl owns the transform until its cleanup and the next depth update.
     return {
       zIndex: 600 + (turningKeys.value.length - turningIndex) * 2,
-      transform: `translate3d(${startDepth * sx}px, ${-startDepth * sy}px, 0)`,
     };
   }
 
@@ -532,7 +548,7 @@ function cardDepth(key: string) {
     zIndex: (40 - distance) * 10 + (owns ? 1 : 0),
     transform: `translate3d(${depth * spacing.x + nudgeX}px, ${-(depth * spacing.y + nudgeY)}px, 0)`,
     // A peek answers fast; a flip started from the rim is already in motion.
-    transitionDuration: peek.value ? PEEK_DURATION : undefined,
+    transitionDuration: PEEK_DURATION,
     // Names arrive from the front backwards, in the order the sheets are stacked.
     '--tab-delay': `${(depth - 1) * TAB_STAGGER}ms`,
   };
@@ -559,8 +575,11 @@ const FAN_LAYERS = 3;                            // sheets that fan out
 const FAN_GUTTER = FAN_STEP * FAN_LAYERS + 2;    // the rim, plus its hairline
 const PEEK_SPREAD = 14;                          // offset per sheet, peeked
 const RIM_REACH = PEEK_SPREAD * FAN_LAYERS;      // how wide the open band is
-const PEEK_DURATION = '180ms';                   // answers inside the slow spring
-const TAB_STAGGER = 45;                          // ms between one sheet's name and the next
+const PEEK_DURATION = '150ms';
+const TAB_STAGGER = 25;
+const PEEK_LEAVE_DELAY = 60;
+const PEEK_HYSTERESIS = 4;
+let peekTimer: number | undefined;
 
 /** The fan's rim takes its own slice of the pane; the front sheet fills the rest. */
 const cardWidth = computed(() => Math.max(CARD_MIN_WIDTH, Math.min(paneWidth.value - FAN_GUTTER, CARD_MAX_WIDTH)));
@@ -580,15 +599,30 @@ const fanSpacing = computed(() => ({
 /** Strip `d` owns `[(d - 1) * PEEK_SPREAD, d * PEEK_SPREAD)` out past the front sheet. */
 const stripAt = (out: number) => Math.min(FAN_LAYERS, 1 + Math.floor(out / PEEK_SPREAD));
 
-function rimAt(e: PointerEvent | MouseEvent): RimHit | null {
+function rimAt(e: PointerEvent | MouseEvent, sticky = false): RimHit | null {
   const stack = stackEl.value;
   if (!stack || (e.target as HTMLElement | null)?.closest('.category-card')) return null;
 
   const box = stack.getBoundingClientRect();
   const right = e.clientX - (box.right - FAN_GUTTER);
-  if (right >= 0 && right <= RIM_REACH) return { side: 'right', strip: stripAt(right) };
   const top = box.top + FAN_GUTTER - e.clientY;
-  if (top >= 0 && top <= RIM_REACH) return { side: 'top', strip: stripAt(top) };
+  const tolerance = sticky ? PEEK_HYSTERESIS : 0;
+  const candidates: { side: PeekSide; distance: number; within: boolean }[] = [
+    { side: 'right', distance: right, within: e.clientY >= box.top - tolerance && e.clientY <= box.bottom + tolerance },
+    { side: 'top', distance: top, within: e.clientX >= box.left - tolerance && e.clientX <= box.right + tolerance },
+  ];
+  const eligible = candidates.filter((candidate) => candidate.within && candidate.distance >= -tolerance && candidate.distance <= RIM_REACH + tolerance);
+  const candidate = eligible.find((candidate) => sticky && candidate.side === hit.value?.side) ?? eligible[0];
+  if (candidate) {
+    const previous = hit.value;
+    let strip = stripAt(Math.max(0, candidate.distance));
+    if (sticky && previous?.side === candidate.side) {
+      const lower = (previous.strip - 1) * PEEK_SPREAD - PEEK_HYSTERESIS;
+      const upper = previous.strip * PEEK_SPREAD + PEEK_HYSTERESIS;
+      if (candidate.distance >= lower && candidate.distance <= upper) strip = previous.strip;
+    }
+    return { side: candidate.side, strip };
+  }
   return null;
 }
 
@@ -615,22 +649,47 @@ function sheetTab(key: string) {
 }
 
 function onPanePointerMove(e: PointerEvent) {
-  if (isTurning.value) return;
-  const next = rimAt(e);
+  if (e.pointerType === 'touch') {
+    window.clearTimeout(peekTimer);
+    peekTimer = undefined;
+    hit.value = null;
+    return;
+  }
+  if (isTurning.value || reducedMotion.value) return;
+  const next = rimAt(e, true);
+  if (!next) {
+    onPanePointerLeave();
+    return;
+  }
+  window.clearTimeout(peekTimer);
+  peekTimer = undefined;
   const cur = hit.value;
   if (next?.side !== cur?.side || next?.strip !== cur?.strip) hit.value = next;
 }
 
 function onPanePointerLeave() {
-  hit.value = null;
+  if (peekTimer !== undefined) return;
+  peekTimer = window.setTimeout(() => {
+    hit.value = null;
+    peekTimer = undefined;
+  }, PEEK_LEAVE_DELAY);
 }
 
 function onStackClick(e: MouseEvent) {
+  if (isTurning.value) return;
   const rim = rimAt(e);
   if (!rim) return;
   if (rim.side !== hit.value?.side || rim.strip !== hit.value?.strip) hit.value = rim;
   const index = stripOwner(rim.strip);
-  if (index >= 0) selectCategory(categories[index].key);
+  const card = form.value?.querySelector<HTMLElement>('.category-card.is-active');
+  if (index >= 0 && card) {
+    const box = card.getBoundingClientRect();
+    selectCategory(categories[index].key, {
+      side: rim.side,
+      x: Math.min(1, Math.max(0, (e.clientX - box.left) / box.width)),
+      y: Math.min(1, Math.max(0, (e.clientY - box.top) / box.height)),
+    });
+  }
 }
 
 /** The stack's box, and the pane's cursor — the band reaches past that box. */
@@ -641,8 +700,13 @@ const stackStyle = computed(() => ({
 const paneStyle = computed(() => ({ cursor: hit.value ? 'pointer' : undefined }));
 
 const railEl = ref<HTMLElement>();
+const indicatorEl = ref<HTMLElement>();
 const railItemEls = new Map<string, HTMLElement>();
 const indicator = reactive({ x: 0, y: 0, width: 0, height: 0 });
+const indicatorPosition = { x: 0, y: 0 };
+let indicatorVelocity = { x: 0, y: 0 };
+let indicatorFrame = 0;
+let indicatorTime: number | undefined;
 /** Gates the movement transition, so the first measurement snaps into place. */
 const indicatorReady = ref(false);
 
@@ -661,6 +725,13 @@ function setRailItemRef(key: string) {
   };
 }
 
+function setIndicatorPosition(x: number, y: number) {
+  indicatorPosition.x = x;
+  indicatorPosition.y = y;
+  // Keep per-frame motion local to this element instead of re-rendering the form.
+  indicatorEl.value?.style.setProperty('transform', `translate3d(${x}px, ${y}px, 0)`);
+}
+
 function updateIndicator() {
   const el = railItemEls.get(railActive.value);
   if (!el || el.offsetWidth === 0) return;
@@ -668,10 +739,37 @@ function updateIndicator() {
   indicator.y = el.offsetTop;
   indicator.width = el.offsetWidth;
   indicator.height = el.offsetHeight;
+  if (!indicatorReady.value || reducedMotion.value) {
+    cancelAnimationFrame(indicatorFrame);
+    indicatorFrame = 0;
+    indicatorTime = undefined;
+    setIndicatorPosition(indicator.x, indicator.y);
+    indicatorVelocity = { x: 0, y: 0 };
+  } else if (!indicatorFrame) {
+    indicatorTime = undefined;
+    indicatorFrame = requestAnimationFrame(animateIndicator);
+  }
+}
+
+function animateIndicator(time: number) {
+  const seconds = indicatorTime === undefined ? 0 : Math.min(0.064, (time - indicatorTime) / 1000);
+  indicatorTime = time;
+  const x = advanceSpring({ position: indicatorPosition.x, velocity: indicatorVelocity.x }, indicator.x, seconds);
+  const y = advanceSpring({ position: indicatorPosition.y, velocity: indicatorVelocity.y }, indicator.y, seconds);
+  indicatorVelocity = { x: x.velocity, y: y.velocity };
+  const settled = Math.abs(x.position - indicator.x) + Math.abs(y.position - indicator.y) < 0.05
+    && Math.abs(x.velocity) + Math.abs(y.velocity) < 0.5;
+  if (settled) {
+    setIndicatorPosition(indicator.x, indicator.y);
+    indicatorFrame = 0;
+    indicatorTime = undefined;
+    return;
+  }
+  setIndicatorPosition(x.position, y.position);
+  indicatorFrame = requestAnimationFrame(animateIndicator);
 }
 
 const indicatorStyle = computed(() => ({
-  transform: `translate(${indicator.x}px, ${indicator.y}px)`,
   width: `${indicator.width}px`,
   height: `${indicator.height}px`,
 }));
@@ -718,6 +816,8 @@ onUnmounted(() => {
   for (const id of railTimers) window.clearTimeout(id);
   railTimers.length = 0;
   window.clearTimeout(turnTimer);
+  window.clearTimeout(peekTimer);
+  cancelAnimationFrame(indicatorFrame);
   motionQuery?.removeEventListener('change', onMotionPreferenceChange);
   railObserver?.disconnect();
   railObserver = undefined;
@@ -1428,7 +1528,7 @@ async function replacePreset() {
          with the same treatment would read as one column that broke in half.
          ================================================================== -->
     <nav ref="railEl" class="config-rail" :aria-label="t('settings')">
-      <span class="rail-indicator" :class="{ 'is-ready': indicatorReady }" :style="indicatorStyle" aria-hidden="true"></span>
+      <span ref="indicatorEl" class="rail-indicator" :class="{ 'is-ready': indicatorReady }" :style="indicatorStyle" aria-hidden="true"></span>
 
       <div class="rail-list">
         <button
@@ -1468,7 +1568,8 @@ async function replacePreset() {
             :duration="turnDuration"
             :delay="sheet.delay"
             :direction="turnDirection"
-            :start-spacing="turnStartSpacing"
+            :start-offset="sheet.startOffset"
+            :origin="turnOrigin"
             :fast-forward="queuedCategory !== null"
             @finish="onPageTurnFinish(sheet.key)" />
           <!-- ==================== PRESETS ==================== -->
@@ -1536,10 +1637,12 @@ async function replacePreset() {
                   <MdSelect v-model="resolutionSelection" variant="outlined" :items="resolutionItems" :label="t('resolution')" />
                   <span class="line-desc">{{ t('resolution-desc') }}</span>
                 </div>
-                <div v-if="customResolution" class="setting-line">
-                  <span class="line-label">{{ t('resolution-custom-label') }}</span>
-                  <MdTextField v-model="resolution" variant="outlined" :label="t('resolution-custom-label')" :helper="t('resolution-custom-hint')" placeholder="3440x1440" required />
-                </div>
+                <ConfigReveal :show="customResolution" :reduced-motion="reducedMotion">
+                  <div class="setting-line">
+                    <span class="line-label">{{ t('resolution-custom-label') }}</span>
+                    <MdTextField v-model="resolution" variant="outlined" :label="t('resolution-custom-label')" :helper="t('resolution-custom-hint')" placeholder="3440x1440" required />
+                  </div>
+                </ConfigReveal>
                 <div class="setting-line">
                   <span class="line-label">{{ t('fps') }}</span>
                   <MdTextField v-model="fps" variant="outlined" type="number" min="1" :max="0xffffffff" step="1" :label="t('fps')" class="line-num" required />
@@ -1553,14 +1656,20 @@ async function replacePreset() {
                   <span class="line-label">{{ t('video-codec') }}</span>
                   <MdSelect v-model="videoCodec" variant="outlined" :items="VIDEO_CODECS" :label="t('video-codec')" />
                 </div>
-                <p v-if="h264OversizeHint" class="line-desc">{{ t('h264-extent-hint') }}</p>
+                <ConfigReveal :show="h264OversizeHint" :reduced-motion="reducedMotion">
+                  <p class="line-desc">{{ t('h264-extent-hint') }}</p>
+                </ConfigReveal>
                 <div class="setting-line is-child">
                   <span class="line-label">{{ t('encoder-select') }}</span>
                   <MdSelect v-model="encoderSelection" variant="outlined" :items="ENCODERS" :label="t('encoder-select')" :disabled="!hwAccel" />
                   <span class="line-desc">{{ t('encoder-select-desc') }}</span>
                 </div>
-                <p v-if="!hwAccel" class="line-desc">{{ t('encoder-hw-off') }}</p>
-                <p v-if="encoder === 'dx12' && hwAccel" class="line-desc">{{ t('encoder-dx12-hint') }}</p>
+                <ConfigReveal :show="!hwAccel" :reduced-motion="reducedMotion">
+                  <p class="line-desc">{{ t('encoder-hw-off') }}</p>
+                </ConfigReveal>
+                <ConfigReveal :show="encoder === 'dx12' && hwAccel" :reduced-motion="reducedMotion">
+                  <p class="line-desc">{{ t('encoder-dx12-hint') }}</p>
+                </ConfigReveal>
                 <div class="setting-line is-child">
                   <span class="line-label">{{ t('ffmpeg-preset') }}</span>
                   <MdSelect v-model="ffmpegPreset" variant="outlined" :items="FFMPEG_PRESETS" :label="t('ffmpeg-preset')" />
@@ -1925,12 +2034,6 @@ async function replacePreset() {
    `<nav>` with the same construction rather than the MD3 element.
    ============================================================ */
 .config-rail {
-  /* The pill travels on its own spring: the shared `spatial` ones are ζ = 0.9,
-     which overshoots by well under 1% and reads as a plain ease-out. ζ = 0.65 is
-     the smallest overshoot that still reads as a bounce. */
-  --rail-indicator-duration: 423ms;
-  --rail-indicator-spring: cubic-bezier(0.34, 1.26, 0.64, 1);
-
   position: relative;
   display: flex;
   flex-direction: column;
@@ -1966,13 +2069,6 @@ async function replacePreset() {
   margin-block: auto;
 }
 
-@supports (transition-timing-function: linear(0, 1)) {
-  /* prettier-ignore */
-  .config-rail {
-    --rail-indicator-spring: linear(0, 0.0157, 0.0579, 0.1196, 0.1948, 0.2783, 0.3658, 0.4538, 0.5396, 0.6209, 0.6964, 0.765, 0.826, 0.8793, 0.9248, 0.9629, 0.994, 1.0186, 1.0374, 1.051, 1.0602, 1.0656, 1.0679, 1.0676, 1.0654, 1.0616, 1.0568, 1.0513, 1.0454, 1.0394, 1.0335, 1.0278, 1.0225, 1.0177, 1.0133, 1.0095, 1.0062, 1.0034, 1.0011, 0.9993, 0.9979, 0.9968, 0.9961, 0.9956, 0.9954, 0.9954, 0.9955, 0.9957, 0.996, 0.9964, 0.9968, 0.9972, 0.9976, 0.998, 0.9983, 0.9987, 1);
-  }
-}
-
 /* Positioned against the rail's padding box and moved with a transform, so the
    pill is never re-laid-out while it travels — only composited. `opacity` is the
    only thing animated before `is-ready`, which keeps the very first measurement
@@ -1993,7 +2089,6 @@ async function replacePreset() {
 .rail-indicator.is-ready {
   opacity: 1;
   transition:
-    transform var(--rail-indicator-duration) var(--rail-indicator-spring),
     width var(--app-motion-duration-effects-default) var(--app-motion-spring-effects-default),
     height var(--app-motion-duration-effects-default) var(--app-motion-spring-effects-default),
     opacity var(--app-motion-duration-effects-fast) linear;
@@ -2019,7 +2114,7 @@ async function replacePreset() {
   white-space: nowrap;
   cursor: pointer;
   -webkit-tap-highlight-color: transparent;
-  transition: color var(--app-motion-duration-effects-fast) var(--app-motion-spring-effects-fast);
+  transition: color 100ms var(--mdui-motion-easing-standard);
 }
 
 /* MD3 state layer as a pseudo-element, so hover and press tint the pill
@@ -2032,7 +2127,7 @@ async function replacePreset() {
   background-color: rgb(var(--mdui-color-on-surface));
   opacity: 0;
   pointer-events: none;
-  transition: opacity var(--app-motion-duration-effects-fast) var(--app-motion-spring-effects-fast);
+  transition: opacity 100ms var(--mdui-motion-easing-standard);
 }
 
 .rail-item:hover::before {
@@ -2076,7 +2171,7 @@ async function replacePreset() {
 
 .rail-item-icon > * {
   grid-area: 1 / 1;
-  transition: opacity var(--app-motion-duration-effects-fast) var(--app-motion-spring-effects-fast);
+  transition: opacity 100ms var(--mdui-motion-easing-standard);
 }
 
 .rail-item-icon .icon-active {
@@ -2169,9 +2264,9 @@ async function replacePreset() {
   /* A page is a surface, not a document: dragging across it must not leave a
      selection behind. Fields take one of their own. */
   user-select: none;
-  /* `cardDepth` places the sheet; the spring is for the sheets that actually move —
-     the front one carries no transform at all. */
-  @include mo.spatial((transform, box-shadow), $speed: slow);
+  /* Hover moves rear sheets. The resting front sheet keeps a transform-free
+     containing block for fixed-position menus inside its fields. */
+  transition: transform 150ms var(--mdui-motion-easing-emphasized-decelerate), box-shadow 120ms var(--mdui-motion-easing-standard);
 
 }
 
@@ -2180,7 +2275,7 @@ async function replacePreset() {
 }
 
 .category-card.is-turning-sheet {
-  will-change: transform, clip-path, filter;
+  will-change: transform, clip-path;
   transition: none;
 }
 
@@ -2189,39 +2284,42 @@ async function replacePreset() {
 }
 
 .category-card.is-emerging {
-  animation: card-emerge var(--turn-duration, 380ms) cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation: card-emerge var(--turn-duration, 340ms) cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
 .category-card.is-receding {
-  animation: card-recede var(--turn-duration, 380ms) cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation: card-recede var(--turn-duration, 340ms) cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
 @keyframes card-emerge {
   from {
     transform: scale(0.992);
-    filter: brightness(0.96);
+    opacity: 0.97;
   }
   to {
     transform: scale(1);
-    filter: brightness(1);
+    opacity: 1;
   }
 }
 
 @keyframes card-recede {
   from {
     transform: scale(1);
-    filter: brightness(1);
+    opacity: 1;
   }
   to {
     transform: scale(0.992);
-    filter: brightness(0.96);
+    opacity: 0.97;
   }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .category-card {
+  .config-root *,
+  .config-root *::before,
+  .config-root *::after {
     transition: none !important;
     animation: none !important;
+    scroll-behavior: auto !important;
   }
 }
 
@@ -2261,7 +2359,7 @@ async function replacePreset() {
   letter-spacing: 0.08em;
   color: rgb(var(--mdui-color-on-surface-variant));
   opacity: 0;
-  transition: opacity var(--app-motion-duration-effects-fast) var(--app-motion-spring-effects-fast);
+  transition: opacity 100ms var(--mdui-motion-easing-standard);
   pointer-events: none;
 }
 
@@ -2481,7 +2579,7 @@ html[lang='en'] .settings-section {
   font-size: 15px;
   color: rgb(var(--mdui-color-on-surface));
   cursor: pointer;
-  transition: background-color var(--app-motion-duration-effects-fast) var(--app-motion-spring-effects-fast);
+  transition: background-color 100ms var(--mdui-motion-easing-standard);
 }
 
 .preset-row:hover {
