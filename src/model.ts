@@ -132,3 +132,61 @@ export interface FileDropEvent {
   paths: string[];
   position: { x: number; y: number };
 }
+
+/* ===== Multi-GPU global settings (CONFIG_DIR/multi_gpu.json; commands get/set_multi_gpu_settings) ===== */
+
+/**
+ * Saved identity of one physical adapter. `vendorId` + `deviceId` identify the model;
+ * `index` (raw Vulkan enumeration position = MINIQUAD_VULKAN_DEVICE_INDEX) disambiguates
+ * identical cards and is a hint across driver updates. `name` is display/diagnostic only.
+ */
+export interface MultiGpuDeviceRef {
+  index: number;
+  vendorId: number;
+  deviceId: number;
+  name: string;
+}
+
+export interface MultiGpuScheduleSettings {
+  sampleSeconds: number;
+  primaryChunkSeconds: number;
+  auxChunkSeconds: number;
+}
+
+/** Payload of `get_multi_gpu_settings` / `set_multi_gpu_settings`. `version` is hidden metadata (always 1). */
+export interface MultiGpuSettings {
+  version: number;
+  enabled: boolean;
+  disabledDevices: MultiGpuDeviceRef[];
+  primaryDevice: MultiGpuDeviceRef | null;
+  includeIntegrated: boolean;
+  maxDevices: number | null;
+  schedule: MultiGpuScheduleSettings;
+  keyframeIntervalSeconds: number;
+  preflightTimeoutSeconds: number;
+  workerProfile: boolean;
+}
+
+export type VulkanDeviceType = 'other' | 'integrated' | 'discrete' | 'virtual' | 'cpu';
+
+/** One adapter from `get_vulkan_adapters`. Capability wording is "reports encode support", never "guaranteed". */
+export interface VulkanAdapter {
+  index: number;
+  name: string;
+  vendorId: number;
+  deviceId: number;
+  apiVersion: number;
+  integrated: boolean;
+  deviceType: VulkanDeviceType;
+  h264Encode: boolean;
+  hevcEncode: boolean;
+  av1Encode: boolean;
+  sampleCounts: number[];
+  videoEncodeQueueFamily: number | null;
+}
+
+/** Return payload of `get_vulkan_adapters`. `selected` is always null (UI must not present an active GPU). */
+export interface VulkanAdapters {
+  adapters: VulkanAdapter[];
+  selected: number | null;
+}
