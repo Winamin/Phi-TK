@@ -283,7 +283,7 @@ zh-CN:
 </i18n>
 
 <script setup lang="ts">
-import { computed, nextTick, onMounted, onUnmounted, reactive, ref, shallowRef, watch } from 'vue';
+import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 const { t } = useI18n();
 
@@ -291,12 +291,9 @@ import { convertFileSrc, invoke } from '@tauri-apps/api/core';
 import { open } from '@tauri-apps/plugin-dialog';
 import { toast, anyFilter, toastError, validateFields } from '@/common';
 import { getMsaaSupport } from '@/msaa';
-import { advanceSpring } from '@/motion';
 import type { RenderConfig } from '@/model';
 import CardCrumb from './CardCrumb.vue';
 import CardSearch from './CardSearch.vue';
-import PageCurl from './PageCurl.vue';
-import ConfigReveal from './ConfigReveal.vue';
 import TipSwitch from './TipSwitch.vue';
 import MdSelect from './md/MdSelect.vue';
 import MdSlider from './md/MdSlider.vue';
@@ -390,129 +387,50 @@ function applySearch() {
 
 watch([search, activeCategory], applySearch, { flush: 'post' });
 
-// Forward turns peel sheets outward and tuck them behind the stack.
-// Backward turns uncurl sheets from behind the clicked edge onto the front.
-const SINGLE_TURN_DURATION = 340;
+/* One switch is two halves of the same motion: the sheet in hand defocuses on
+   f(x) = x² until it reaches `--switch-blur`, then the sheet taking over plays
+   that very animation backwards — same value, mirrored time — so its first frame
+   is exactly the frame the other ended on and the blur reads as one continuous
+   pull of focus rather than two separate effects. */
+const SWITCH_DURATION = 91;
 type CategoryKey = (typeof categories)[number]['key'];
-type TurnOrigin = { side: 'top' | 'right'; x: number; y: number };
-type TurningSheet = {
-  key: CategoryKey;
-  page: HTMLElement;
-  delay: number;
-  startOffset: { x: number; y: number };
-};
-
-const turningKeys = ref<CategoryKey[]>([]);
-const underlayKey = ref<CategoryKey | null>(null);
-const turnDirection = ref<1 | -1>(1);
-const turnDuration = ref(SINGLE_TURN_DURATION);
-const turnOrigin = ref<TurnOrigin>();
-let queuedOrigin: TurnOrigin | undefined;
-const queuedCategory = ref<CategoryKey | null>(null);
-const turningPages = shallowRef<TurningSheet[]>([]);
-const finishedPages = new Set<CategoryKey>();
-const reducedMotion = ref(false);
-const isTurning = computed(() => turningKeys.value.length > 0);
-const railActive = computed(() => queuedCategory.value ?? activeCategory.value);
-let turnTimer: number | undefined;
-let motionQuery: MediaQueryList | undefined;
-
+const rootStyle = { '--switch-duration': `${SWITCH_DURATION}ms` };
+const defocusKey = ref<CategoryKey | null>(null);
+const focusKey = ref<CategoryKey | null>(null);
+const switchTarget = ref<CategoryKey | null>(null);
+const handoffTimers: number[] = [];
+const railActive = computed(() => switchTarget.value ?? activeCategory.value);
 function cardClasses(key: string) {
-  const isUnderlay = underlayKey.value === key;
   return {
     'is-active': activeCategory.value === key,
-    'is-turning-sheet': turningKeys.value.includes(key as CategoryKey),
-    'is-underlay': isUnderlay,
-    'is-emerging': isUnderlay && turnDirection.value > 0,
-    'is-receding': isUnderlay && turnDirection.value < 0,
+    'is-defocus': defocusKey.value === key,
+    'is-focus': focusKey.value === key,
   };
 }
 
-function selectCategory(key: CategoryKey, origin?: TurnOrigin) {
-  if (isTurning.value) {
-    // Coalesce rapid clicks and fast-forward the active turn instead of dropping input.
-    queuedCategory.value = key === activeCategory.value ? null : key;
-    queuedOrigin = origin;
-    return;
-  }
-  if (key === activeCategory.value) return;
+function selectCategory(key: CategoryKey) {
+  if (focusKey.value) return;
+  if (key === (switchTarget.value ?? activeCategory.value)) return;
+  switchTarget.value = key;
+  if (defocusKey.value) return;
 
-  const from = activeIndex.value;
-  const to = categories.findIndex((cat) => cat.key === key);
-  const direction: 1 | -1 = to > from ? 1 : -1;
-  const count = Math.abs(to - from);
-  const cards = form.value?.querySelectorAll<HTMLElement>('.category-card');
-
-  // Keep at most two representative sheets, ordered outermost to innermost,
-  // so long jumps take the same time and rendering budget as adjacent turns.
-  const indices = direction > 0 ? [from, from + 1] : [to, from - 1];
-  if (count === 1) indices.length = 1;
-  const stagger = count > 1 ? 32 : 0;
-  const sheetDuration = SINGLE_TURN_DURATION;
-  const crossed: TurningSheet[] = indices.map((index, i) => {
-    const page = cards?.[index];
-    const transform = page ? new DOMMatrixReadOnly(getComputedStyle(page).transform) : new DOMMatrixReadOnly();
-    const delay = direction > 0 ? i * stagger : (indices.length - 1 - i) * stagger;
-    return { key: categories[index].key, page, delay, startOffset: { x: transform.m41, y: transform.m42 } };
-  }).filter((sheet): sheet is TurningSheet => Boolean(sheet.page));
-
-  // Read computed transforms before changing classes or the hover target.
-  window.clearTimeout(peekTimer);
-  peekTimer = undefined;
-  hit.value = null;
-  activeCategory.value = key;
-  if (reducedMotion.value || !crossed.length) return;
-
-  turnDirection.value = direction;
-  turnDuration.value = sheetDuration;
-  turnOrigin.value = origin;
-  turningPages.value = crossed;
-  finishedPages.clear();
-  turningKeys.value = crossed.map((sheet) => sheet.key);
-  // Forward reveals the destination. Backward keeps the source anchored
-  // underneath the returning sheets, then fans it back on completion.
-  underlayKey.value = direction > 0 ? key : categories[from].key;
-
-  // The curl normally completes the turn; this also releases a hidden webview
-  // whose animation frames have been suspended.
-  const totalDuration = sheetDuration + (crossed.length - 1) * stagger;
-  turnTimer = window.setTimeout(finishPageTurn, totalDuration + 180);
+  defocusKey.value = activeCategory.value;
+  handoffTimers.push(
+    window.setTimeout(() => {
+      activeCategory.value = switchTarget.value!;
+      focusKey.value = switchTarget.value;
+      defocusKey.value = null;
+      handoffTimers.push(
+        window.setTimeout(() => {
+          focusKey.value = null;
+          switchTarget.value = null;
+          handoffTimers.length = 0;
+        }, SWITCH_DURATION),
+      );
+    }, SWITCH_DURATION),
+  );
 }
 
-function finishPageTurn() {
-  window.clearTimeout(turnTimer);
-  turnTimer = undefined;
-  turningKeys.value = [];
-  underlayKey.value = null;
-  turningPages.value = [];
-  finishedPages.clear();
-  const next = queuedCategory.value;
-  const origin = queuedOrigin;
-  queuedCategory.value = null;
-  queuedOrigin = undefined;
-  if (next) {
-    // Flush the previous animation classes before starting another turn.
-    void nextTick(() => {
-      if (form.value?.isConnected) selectCategory(next, origin);
-    });
-  }
-}
-
-function onPageTurnFinish(key: CategoryKey) {
-  finishedPages.add(key);
-  if (finishedPages.size === turningPages.value.length) finishPageTurn();
-}
-
-function onMotionPreferenceChange(event: MediaQueryListEvent) {
-  reducedMotion.value = event.matches;
-  if (event.matches) {
-    window.clearTimeout(peekTimer);
-    peekTimer = undefined;
-    hit.value = null;
-    if (isTurning.value) finishPageTurn();
-    updateIndicator();
-  }
-}
 
 function cardDepth(key: string) {
   const index = categories.findIndex((c) => c.key === key);
@@ -520,35 +438,13 @@ function cardDepth(key: string) {
   const distance = index < 0 || active < 0 ? 0 : Math.abs(index - active);
   const depth = Math.min(FAN_LAYERS, distance);
   const owns = stripOwner(depth) === index;
-
-  const turningIndex = turningKeys.value.indexOf(key as CategoryKey);
-  if (turningIndex >= 0) {
-    // PageCurl owns the transform until its cleanup and the next depth update.
-    return {
-      zIndex: 600 + (turningKeys.value.length - turningIndex) * 2,
-    };
-  }
-
-  if (key === underlayKey.value) {
-    // Stay anchored within [0, width] so turning sheets never intersect a protruding right rim;
-    // subtle depth breathing runs via CSS keyframes (`.is-emerging` / `.is-receding`).
-    return {
-      zIndex: 500,
-      '--turn-duration': `${turnDuration.value}ms`,
-    };
-  }
-
   if (depth === 0) return { zIndex: (40 - distance) * 10 };
-
   const spacing = fanSpacing.value;
-  const isTarget = peek.value !== null && owns && depth === peekStrip.value;
-  const nudgeX = isTarget && peek.value === 'right' ? 3 : 0;
-  const nudgeY = isTarget && peek.value === 'top' ? 3 : 0;
   return {
     zIndex: (40 - distance) * 10 + (owns ? 1 : 0),
-    transform: `translate3d(${depth * spacing.x + nudgeX}px, ${-(depth * spacing.y + nudgeY)}px, 0)`,
+    transform: `translate(${depth * spacing.x}px, ${depth * -spacing.y}px)`,
     // A peek answers fast; a flip started from the rim is already in motion.
-    transitionDuration: PEEK_DURATION,
+    transitionDuration: peek.value ? PEEK_DURATION : undefined,
     // Names arrive from the front backwards, in the order the sheets are stacked.
     '--tab-delay': `${(depth - 1) * TAB_STAGGER}ms`,
   };
@@ -575,11 +471,8 @@ const FAN_LAYERS = 3;                            // sheets that fan out
 const FAN_GUTTER = FAN_STEP * FAN_LAYERS + 2;    // the rim, plus its hairline
 const PEEK_SPREAD = 14;                          // offset per sheet, peeked
 const RIM_REACH = PEEK_SPREAD * FAN_LAYERS;      // how wide the open band is
-const PEEK_DURATION = '150ms';
-const TAB_STAGGER = 25;
-const PEEK_LEAVE_DELAY = 60;
-const PEEK_HYSTERESIS = 4;
-let peekTimer: number | undefined;
+const PEEK_DURATION = '180ms';                   // answers inside the slow spring
+const TAB_STAGGER = 45;                          // ms between one sheet's name and the next
 
 /** The fan's rim takes its own slice of the pane; the front sheet fills the rest. */
 const cardWidth = computed(() => Math.max(CARD_MIN_WIDTH, Math.min(paneWidth.value - FAN_GUTTER, CARD_MAX_WIDTH)));
@@ -599,30 +492,15 @@ const fanSpacing = computed(() => ({
 /** Strip `d` owns `[(d - 1) * PEEK_SPREAD, d * PEEK_SPREAD)` out past the front sheet. */
 const stripAt = (out: number) => Math.min(FAN_LAYERS, 1 + Math.floor(out / PEEK_SPREAD));
 
-function rimAt(e: PointerEvent | MouseEvent, sticky = false): RimHit | null {
+function rimAt(e: PointerEvent | MouseEvent): RimHit | null {
   const stack = stackEl.value;
   if (!stack || (e.target as HTMLElement | null)?.closest('.category-card')) return null;
 
   const box = stack.getBoundingClientRect();
   const right = e.clientX - (box.right - FAN_GUTTER);
+  if (right >= 0 && right <= RIM_REACH) return { side: 'right', strip: stripAt(right) };
   const top = box.top + FAN_GUTTER - e.clientY;
-  const tolerance = sticky ? PEEK_HYSTERESIS : 0;
-  const candidates: { side: PeekSide; distance: number; within: boolean }[] = [
-    { side: 'right', distance: right, within: e.clientY >= box.top - tolerance && e.clientY <= box.bottom + tolerance },
-    { side: 'top', distance: top, within: e.clientX >= box.left - tolerance && e.clientX <= box.right + tolerance },
-  ];
-  const eligible = candidates.filter((candidate) => candidate.within && candidate.distance >= -tolerance && candidate.distance <= RIM_REACH + tolerance);
-  const candidate = eligible.find((candidate) => sticky && candidate.side === hit.value?.side) ?? eligible[0];
-  if (candidate) {
-    const previous = hit.value;
-    let strip = stripAt(Math.max(0, candidate.distance));
-    if (sticky && previous?.side === candidate.side) {
-      const lower = (previous.strip - 1) * PEEK_SPREAD - PEEK_HYSTERESIS;
-      const upper = previous.strip * PEEK_SPREAD + PEEK_HYSTERESIS;
-      if (candidate.distance >= lower && candidate.distance <= upper) strip = previous.strip;
-    }
-    return { side: candidate.side, strip };
-  }
+  if (top >= 0 && top <= RIM_REACH) return { side: 'top', strip: stripAt(top) };
   return null;
 }
 
@@ -649,47 +527,21 @@ function sheetTab(key: string) {
 }
 
 function onPanePointerMove(e: PointerEvent) {
-  if (e.pointerType === 'touch') {
-    window.clearTimeout(peekTimer);
-    peekTimer = undefined;
-    hit.value = null;
-    return;
-  }
-  if (isTurning.value || reducedMotion.value) return;
-  const next = rimAt(e, true);
-  if (!next) {
-    onPanePointerLeave();
-    return;
-  }
-  window.clearTimeout(peekTimer);
-  peekTimer = undefined;
+  const next = rimAt(e);
   const cur = hit.value;
   if (next?.side !== cur?.side || next?.strip !== cur?.strip) hit.value = next;
 }
 
 function onPanePointerLeave() {
-  if (peekTimer !== undefined) return;
-  peekTimer = window.setTimeout(() => {
-    hit.value = null;
-    peekTimer = undefined;
-  }, PEEK_LEAVE_DELAY);
+  hit.value = null;
 }
 
 function onStackClick(e: MouseEvent) {
-  if (isTurning.value) return;
   const rim = rimAt(e);
   if (!rim) return;
   if (rim.side !== hit.value?.side || rim.strip !== hit.value?.strip) hit.value = rim;
   const index = stripOwner(rim.strip);
-  const card = form.value?.querySelector<HTMLElement>('.category-card.is-active');
-  if (index >= 0 && card) {
-    const box = card.getBoundingClientRect();
-    selectCategory(categories[index].key, {
-      side: rim.side,
-      x: Math.min(1, Math.max(0, (e.clientX - box.left) / box.width)),
-      y: Math.min(1, Math.max(0, (e.clientY - box.top) / box.height)),
-    });
-  }
+  if (index >= 0) selectCategory(categories[index].key);
 }
 
 /** The stack's box, and the pane's cursor — the band reaches past that box. */
@@ -700,13 +552,8 @@ const stackStyle = computed(() => ({
 const paneStyle = computed(() => ({ cursor: hit.value ? 'pointer' : undefined }));
 
 const railEl = ref<HTMLElement>();
-const indicatorEl = ref<HTMLElement>();
 const railItemEls = new Map<string, HTMLElement>();
 const indicator = reactive({ x: 0, y: 0, width: 0, height: 0 });
-const indicatorPosition = { x: 0, y: 0 };
-let indicatorVelocity = { x: 0, y: 0 };
-let indicatorFrame = 0;
-let indicatorTime: number | undefined;
 /** Gates the movement transition, so the first measurement snaps into place. */
 const indicatorReady = ref(false);
 
@@ -725,13 +572,6 @@ function setRailItemRef(key: string) {
   };
 }
 
-function setIndicatorPosition(x: number, y: number) {
-  indicatorPosition.x = x;
-  indicatorPosition.y = y;
-  // Keep per-frame motion local to this element instead of re-rendering the form.
-  indicatorEl.value?.style.setProperty('transform', `translate3d(${x}px, ${y}px, 0)`);
-}
-
 function updateIndicator() {
   const el = railItemEls.get(railActive.value);
   if (!el || el.offsetWidth === 0) return;
@@ -739,37 +579,10 @@ function updateIndicator() {
   indicator.y = el.offsetTop;
   indicator.width = el.offsetWidth;
   indicator.height = el.offsetHeight;
-  if (!indicatorReady.value || reducedMotion.value) {
-    cancelAnimationFrame(indicatorFrame);
-    indicatorFrame = 0;
-    indicatorTime = undefined;
-    setIndicatorPosition(indicator.x, indicator.y);
-    indicatorVelocity = { x: 0, y: 0 };
-  } else if (!indicatorFrame) {
-    indicatorTime = undefined;
-    indicatorFrame = requestAnimationFrame(animateIndicator);
-  }
-}
-
-function animateIndicator(time: number) {
-  const seconds = indicatorTime === undefined ? 0 : Math.min(0.064, (time - indicatorTime) / 1000);
-  indicatorTime = time;
-  const x = advanceSpring({ position: indicatorPosition.x, velocity: indicatorVelocity.x }, indicator.x, seconds);
-  const y = advanceSpring({ position: indicatorPosition.y, velocity: indicatorVelocity.y }, indicator.y, seconds);
-  indicatorVelocity = { x: x.velocity, y: y.velocity };
-  const settled = Math.abs(x.position - indicator.x) + Math.abs(y.position - indicator.y) < 0.05
-    && Math.abs(x.velocity) + Math.abs(y.velocity) < 0.5;
-  if (settled) {
-    setIndicatorPosition(indicator.x, indicator.y);
-    indicatorFrame = 0;
-    indicatorTime = undefined;
-    return;
-  }
-  setIndicatorPosition(x.position, y.position);
-  indicatorFrame = requestAnimationFrame(animateIndicator);
 }
 
 const indicatorStyle = computed(() => ({
+  transform: `translate(${indicator.x}px, ${indicator.y}px)`,
   width: `${indicator.width}px`,
   height: `${indicator.height}px`,
 }));
@@ -785,9 +598,6 @@ function settleIndicator() {
 watch(railActive, () => void nextTick(settleIndicator));
 
 onMounted(() => {
-  motionQuery = window.matchMedia('(prefers-reduced-motion: reduce)');
-  reducedMotion.value = motionQuery.matches;
-  motionQuery.addEventListener('change', onMotionPreferenceChange);
   /* The pane is measured rather than derived from the window: the rail's width
      follows the locale's labels, so only the pane knows what the sheet may spend.
      `contentRect` is read before paint, so the card never shows at its fallback
@@ -815,10 +625,8 @@ onUnmounted(() => {
   window.removeEventListener('resize', settleIndicator);
   for (const id of railTimers) window.clearTimeout(id);
   railTimers.length = 0;
-  window.clearTimeout(turnTimer);
-  window.clearTimeout(peekTimer);
-  cancelAnimationFrame(indicatorFrame);
-  motionQuery?.removeEventListener('change', onMotionPreferenceChange);
+  for (const id of handoffTimers) window.clearTimeout(id);
+  handoffTimers.length = 0;
   railObserver?.disconnect();
   railObserver = undefined;
   paneObserver?.disconnect();
@@ -1513,7 +1321,7 @@ async function replacePreset() {
 </script>
 
 <template>
-  <form ref="form" class="config-root" @submit.prevent>
+  <form ref="form" class="config-root" :style="rootStyle" @submit.prevent>
     <!-- ==================================================================
          Category rail.
 
@@ -1528,7 +1336,7 @@ async function replacePreset() {
          with the same treatment would read as one column that broke in half.
          ================================================================== -->
     <nav ref="railEl" class="config-rail" :aria-label="t('settings')">
-      <span ref="indicatorEl" class="rail-indicator" :class="{ 'is-ready': indicatorReady }" :style="indicatorStyle" aria-hidden="true"></span>
+      <span class="rail-indicator" :class="{ 'is-ready': indicatorReady }" :style="indicatorStyle" aria-hidden="true"></span>
 
       <div class="rail-list">
         <button
@@ -1552,33 +1360,20 @@ async function replacePreset() {
       </div>
     </nav>
 
-    <div ref="paneEl" class="config-pane" :style="paneStyle" :aria-busy="isTurning" @pointermove="onPanePointerMove" @pointerleave="onPanePointerLeave" @click="onStackClick">
+    <div ref="paneEl" class="config-pane" :style="paneStyle" @pointermove="onPanePointerMove" @pointerleave="onPanePointerLeave" @click="onStackClick">
       <div
         ref="stackEl"
         class="stack-area"
-        :class="{ 'is-peek-top': peek === 'top', 'is-turning': isTurning }"
+        :class="{ 'is-peek-top': peek === 'top' }"
         :style="stackStyle">
         <div class="card-stack">
-          <PageCurl
-            v-for="(sheet, index) in turningPages"
-            :key="sheet.key"
-            :page="sheet.page"
-            :index="index"
-            :count="turningPages.length"
-            :duration="turnDuration"
-            :delay="sheet.delay"
-            :direction="turnDirection"
-            :start-offset="sheet.startOffset"
-            :origin="turnOrigin"
-            :fast-forward="queuedCategory !== null"
-            @finish="onPageTurnFinish(sheet.key)" />
           <!-- ==================== PRESETS ==================== -->
           <section
             class="category-card"
             :class="cardClasses('preset')"
             :style="cardDepth('preset')"
             :aria-hidden="activeCategory !== 'preset' ? 'true' : undefined"
-            :inert="activeCategory !== 'preset' || isTurning">
+            :inert="activeCategory !== 'preset'">
             <span class="sheet-tab" :class="sheetTab('preset')" aria-hidden="true">
               {{ t('cat.preset') }}
             </span>
@@ -1621,7 +1416,7 @@ async function replacePreset() {
             :class="cardClasses('output')"
             :style="cardDepth('output')"
             :aria-hidden="activeCategory !== 'output' ? 'true' : undefined"
-            :inert="activeCategory !== 'output' || isTurning">
+            :inert="activeCategory !== 'output'">
             <span class="sheet-tab" :class="sheetTab('output')" aria-hidden="true">
               {{ t('cat.output') }}
             </span>
@@ -1637,12 +1432,10 @@ async function replacePreset() {
                   <MdSelect v-model="resolutionSelection" variant="outlined" :items="resolutionItems" :label="t('resolution')" />
                   <span class="line-desc">{{ t('resolution-desc') }}</span>
                 </div>
-                <ConfigReveal :show="customResolution" :reduced-motion="reducedMotion">
-                  <div class="setting-line">
-                    <span class="line-label">{{ t('resolution-custom-label') }}</span>
-                    <MdTextField v-model="resolution" variant="outlined" :label="t('resolution-custom-label')" :helper="t('resolution-custom-hint')" placeholder="3440x1440" required />
-                  </div>
-                </ConfigReveal>
+                <div v-if="customResolution" class="setting-line">
+                  <span class="line-label">{{ t('resolution-custom-label') }}</span>
+                  <MdTextField v-model="resolution" variant="outlined" :label="t('resolution-custom-label')" :helper="t('resolution-custom-hint')" placeholder="3440x1440" required />
+                </div>
                 <div class="setting-line">
                   <span class="line-label">{{ t('fps') }}</span>
                   <MdTextField v-model="fps" variant="outlined" type="number" min="1" :max="0xffffffff" step="1" :label="t('fps')" class="line-num" required />
@@ -1656,20 +1449,14 @@ async function replacePreset() {
                   <span class="line-label">{{ t('video-codec') }}</span>
                   <MdSelect v-model="videoCodec" variant="outlined" :items="VIDEO_CODECS" :label="t('video-codec')" />
                 </div>
-                <ConfigReveal :show="h264OversizeHint" :reduced-motion="reducedMotion">
-                  <p class="line-desc">{{ t('h264-extent-hint') }}</p>
-                </ConfigReveal>
+                <p v-if="h264OversizeHint" class="line-desc">{{ t('h264-extent-hint') }}</p>
                 <div class="setting-line is-child">
                   <span class="line-label">{{ t('encoder-select') }}</span>
                   <MdSelect v-model="encoderSelection" variant="outlined" :items="ENCODERS" :label="t('encoder-select')" :disabled="!hwAccel" />
                   <span class="line-desc">{{ t('encoder-select-desc') }}</span>
                 </div>
-                <ConfigReveal :show="!hwAccel" :reduced-motion="reducedMotion">
-                  <p class="line-desc">{{ t('encoder-hw-off') }}</p>
-                </ConfigReveal>
-                <ConfigReveal :show="encoder === 'dx12' && hwAccel" :reduced-motion="reducedMotion">
-                  <p class="line-desc">{{ t('encoder-dx12-hint') }}</p>
-                </ConfigReveal>
+                <p v-if="!hwAccel" class="line-desc">{{ t('encoder-hw-off') }}</p>
+                <p v-if="encoder === 'dx12' && hwAccel" class="line-desc">{{ t('encoder-dx12-hint') }}</p>
                 <div class="setting-line is-child">
                   <span class="line-label">{{ t('ffmpeg-preset') }}</span>
                   <MdSelect v-model="ffmpegPreset" variant="outlined" :items="FFMPEG_PRESETS" :label="t('ffmpeg-preset')" />
@@ -1726,7 +1513,7 @@ async function replacePreset() {
             :class="cardClasses('recording')"
             :style="cardDepth('recording')"
             :aria-hidden="activeCategory !== 'recording' ? 'true' : undefined"
-            :inert="activeCategory !== 'recording' || isTurning">
+            :inert="activeCategory !== 'recording'">
             <span class="sheet-tab" :class="sheetTab('recording')" aria-hidden="true">
               {{ t('cat.recording') }}
             </span>
@@ -1783,7 +1570,7 @@ async function replacePreset() {
             :class="cardClasses('game')"
             :style="cardDepth('game')"
             :aria-hidden="activeCategory !== 'game' ? 'true' : undefined"
-            :inert="activeCategory !== 'game' || isTurning">
+            :inert="activeCategory !== 'game'">
             <span class="sheet-tab" :class="sheetTab('game')" aria-hidden="true">
               {{ t('cat.game') }}
             </span>
@@ -1838,7 +1625,7 @@ async function replacePreset() {
             :class="cardClasses('graphics')"
             :style="cardDepth('graphics')"
             :aria-hidden="activeCategory !== 'graphics' ? 'true' : undefined"
-            :inert="activeCategory !== 'graphics' || isTurning">
+            :inert="activeCategory !== 'graphics'">
             <span class="sheet-tab" :class="sheetTab('graphics')" aria-hidden="true">
               {{ t('cat.graphics') }}
             </span>
@@ -1919,7 +1706,7 @@ async function replacePreset() {
             :class="cardClasses('player')"
             :style="cardDepth('player')"
             :aria-hidden="activeCategory !== 'player' ? 'true' : undefined"
-            :inert="activeCategory !== 'player' || isTurning">
+            :inert="activeCategory !== 'player'">
             <span class="sheet-tab" :class="sheetTab('player')" aria-hidden="true">
               {{ t('cat.player') }}
             </span>
@@ -1971,7 +1758,7 @@ async function replacePreset() {
             :class="cardClasses('debug')"
             :style="cardDepth('debug')"
             :aria-hidden="activeCategory !== 'debug' ? 'true' : undefined"
-            :inert="activeCategory !== 'debug' || isTurning">
+            :inert="activeCategory !== 'debug'">
             <span class="sheet-tab" :class="sheetTab('debug')" aria-hidden="true">
               {{ t('cat.debug') }}
             </span>
@@ -2034,6 +1821,12 @@ async function replacePreset() {
    `<nav>` with the same construction rather than the MD3 element.
    ============================================================ */
 .config-rail {
+  /* The pill travels on its own spring: the shared `spatial` ones are ζ = 0.9,
+     which overshoots by well under 1% and reads as a plain ease-out. ζ = 0.65 is
+     the smallest overshoot that still reads as a bounce. */
+  --rail-indicator-duration: 423ms;
+  --rail-indicator-spring: cubic-bezier(0.34, 1.26, 0.64, 1);
+
   position: relative;
   display: flex;
   flex-direction: column;
@@ -2069,6 +1862,13 @@ async function replacePreset() {
   margin-block: auto;
 }
 
+@supports (transition-timing-function: linear(0, 1)) {
+  /* prettier-ignore */
+  .config-rail {
+    --rail-indicator-spring: linear(0, 0.0157, 0.0579, 0.1196, 0.1948, 0.2783, 0.3658, 0.4538, 0.5396, 0.6209, 0.6964, 0.765, 0.826, 0.8793, 0.9248, 0.9629, 0.994, 1.0186, 1.0374, 1.051, 1.0602, 1.0656, 1.0679, 1.0676, 1.0654, 1.0616, 1.0568, 1.0513, 1.0454, 1.0394, 1.0335, 1.0278, 1.0225, 1.0177, 1.0133, 1.0095, 1.0062, 1.0034, 1.0011, 0.9993, 0.9979, 0.9968, 0.9961, 0.9956, 0.9954, 0.9954, 0.9955, 0.9957, 0.996, 0.9964, 0.9968, 0.9972, 0.9976, 0.998, 0.9983, 0.9987, 1);
+  }
+}
+
 /* Positioned against the rail's padding box and moved with a transform, so the
    pill is never re-laid-out while it travels — only composited. `opacity` is the
    only thing animated before `is-ready`, which keeps the very first measurement
@@ -2089,6 +1889,7 @@ async function replacePreset() {
 .rail-indicator.is-ready {
   opacity: 1;
   transition:
+    transform var(--rail-indicator-duration) var(--rail-indicator-spring),
     width var(--app-motion-duration-effects-default) var(--app-motion-spring-effects-default),
     height var(--app-motion-duration-effects-default) var(--app-motion-spring-effects-default),
     opacity var(--app-motion-duration-effects-fast) linear;
@@ -2114,7 +1915,7 @@ async function replacePreset() {
   white-space: nowrap;
   cursor: pointer;
   -webkit-tap-highlight-color: transparent;
-  transition: color 100ms var(--mdui-motion-easing-standard);
+  transition: color var(--app-motion-duration-effects-fast) var(--app-motion-spring-effects-fast);
 }
 
 /* MD3 state layer as a pseudo-element, so hover and press tint the pill
@@ -2127,7 +1928,7 @@ async function replacePreset() {
   background-color: rgb(var(--mdui-color-on-surface));
   opacity: 0;
   pointer-events: none;
-  transition: opacity 100ms var(--mdui-motion-easing-standard);
+  transition: opacity var(--app-motion-duration-effects-fast) var(--app-motion-spring-effects-fast);
 }
 
 .rail-item:hover::before {
@@ -2171,7 +1972,7 @@ async function replacePreset() {
 
 .rail-item-icon > * {
   grid-area: 1 / 1;
-  transition: opacity 100ms var(--mdui-motion-easing-standard);
+  transition: opacity var(--app-motion-duration-effects-fast) var(--app-motion-spring-effects-fast);
 }
 
 .rail-item-icon .icon-active {
@@ -2231,7 +2032,17 @@ async function replacePreset() {
   color: rgb(var(--mdui-color-on-surface));
 }
 
-/* The outgoing sheet curls over the next card while the paper fan stays behind. */
+/* ---------- Card stack ----------
+   One card per destination, stacked like sheets: the active card sits at the front
+   and the others fan out behind it, up and to the right — the direction the pages of
+   a stack actually lean. Switching a destination moves every sheet on the same
+   spring; the overlap itself is what says "these are alternatives", not "this is a
+   long page".
+
+   The box is inset by `FAN_GUTTER` at the top and on the trailing edge: that is the
+   room the fan needs at rest. A peek leans the back sheets a little past the inset —
+   paper leaving the edge of the stack is the point of the gesture — while the front
+   sheet stays exactly on the box. */
 .stack-area {
   position: relative;
   /* Width comes from the script (see `cardWidth`: the pane's width less the rim), so
@@ -2264,63 +2075,40 @@ async function replacePreset() {
   /* A page is a surface, not a document: dragging across it must not leave a
      selection behind. Fields take one of their own. */
   user-select: none;
-  /* Hover moves rear sheets. The resting front sheet keeps a transform-free
-     containing block for fixed-position menus inside its fields. */
-  transition: transform 150ms var(--mdui-motion-easing-emphasized-decelerate), box-shadow 120ms var(--mdui-motion-easing-standard);
+  /* `cardDepth` places the sheet; the spring is for the sheets that actually move —
+     the front one carries no transform at all. */
+  @include mo.spatial((transform, box-shadow), $speed: slow);
 
+  /* How far a sheet defocuses during a hand-off. Blur is the one thing that can
+     hold the eye across a swap: the sheet leaving keeps its place and its ink, it
+     just loses resolution, so the sheet arriving does not have to fade in beside
+     it — it simply comes back into focus. */
+  --switch-blur: 6px;
 }
 
-.stack-area.is-turning .category-card {
-  pointer-events: none;
-}
-
-.category-card.is-turning-sheet {
-  will-change: transform, clip-path;
-  transition: none;
-}
-
-.category-card.is-underlay {
-  transition: none;
-}
-
-.category-card.is-emerging {
-  animation: card-emerge var(--turn-duration, 340ms) cubic-bezier(0.22, 1, 0.36, 1) both;
-}
-
-.category-card.is-receding {
-  animation: card-recede var(--turn-duration, 340ms) cubic-bezier(0.22, 1, 0.36, 1) both;
-}
-
-@keyframes card-emerge {
+/* f(x) = x², sampled: CSS cannot declare a curve by formula, and `linear()` is
+   the only easing that can bend this sharply without a cubic-bezier guess. The
+   slow start is the point — the sheet stays readable through the first third of
+   the hand-off, then lets go all at once. */
+@keyframes card-defocus {
   from {
-    transform: scale(0.992);
-    opacity: 0.97;
+    filter: blur(0);
   }
   to {
-    transform: scale(1);
-    opacity: 1;
+    filter: blur(var(--switch-blur));
   }
 }
 
-@keyframes card-recede {
-  from {
-    transform: scale(1);
-    opacity: 1;
-  }
-  to {
-    transform: scale(0.992);
-    opacity: 0.97;
-  }
+.category-card.is-defocus {
+  animation: card-defocus var(--switch-duration, 180ms)
+    linear(0, 0.0156 12.5%, 0.0625 25%, 0.1406 37.5%, 0.25 50%, 0.3906 62.5%, 0.5625 75%, 0.7656 87.5%, 1)
+    forwards;
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .config-root *,
-  .config-root *::before,
-  .config-root *::after {
-    transition: none !important;
-    animation: none !important;
-    scroll-behavior: auto !important;
-  }
+.category-card.is-focus {
+  animation: card-defocus var(--switch-duration, 180ms)
+    linear(0, 0.0156 12.5%, 0.0625 25%, 0.1406 37.5%, 0.25 50%, 0.3906 62.5%, 0.5625 75%, 0.7656 87.5%, 1)
+    reverse forwards;
 }
 
 .category-card.is-active {
@@ -2335,11 +2123,11 @@ async function replacePreset() {
   pointer-events: none;
 }
 
-.category-card:not(.is-active):not(.is-turning-sheet):not(.is-underlay) > * {
+.category-card:not(.is-active) > * {
   visibility: hidden;
 }
 
-.category-card:not(.is-active):not(.is-turning-sheet):not(.is-underlay) .settings-scroll {
+.category-card:not(.is-active) .settings-scroll {
   overflow: hidden;
 }
 
@@ -2359,7 +2147,7 @@ async function replacePreset() {
   letter-spacing: 0.08em;
   color: rgb(var(--mdui-color-on-surface-variant));
   opacity: 0;
-  transition: opacity 100ms var(--mdui-motion-easing-standard);
+  transition: opacity var(--app-motion-duration-effects-fast) var(--app-motion-spring-effects-fast);
   pointer-events: none;
 }
 
@@ -2386,7 +2174,7 @@ async function replacePreset() {
 
 /* …and behind the front sheet every child is blanked, which would take the tab
    with it. */
-.category-card:not(.is-active):not(.is-turning-sheet):not(.is-underlay) > .sheet-tab {
+.category-card:not(.is-active) > .sheet-tab {
   visibility: visible;
 }
 
@@ -2579,7 +2367,7 @@ html[lang='en'] .settings-section {
   font-size: 15px;
   color: rgb(var(--mdui-color-on-surface));
   cursor: pointer;
-  transition: background-color 100ms var(--mdui-motion-easing-standard);
+  transition: background-color var(--app-motion-duration-effects-fast) var(--app-motion-spring-effects-fast);
 }
 
 .preset-row:hover {
