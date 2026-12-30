@@ -107,8 +107,8 @@ impl MuxStream {
             .args(["-i", "pipe:0", "-i"])
             .arg(&config.audio)
             .args([
-                "-c:a", "copy", "-c:v", "copy", "-tag:v", tag, "-map", "0:v:0", "-map",
-                "1:a:0", "-t",
+                "-c:a", "copy", "-c:v", "copy", "-tag:v", tag, "-map", "0:v:0", "-map", "1:a:0",
+                "-t",
             ])
             .arg(format!(
                 "{:.9}",

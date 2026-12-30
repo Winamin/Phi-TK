@@ -4,25 +4,26 @@
 prpr::tl_file!("main" mtl);
 
 //mod cli;
+mod av1_level;
 mod common;
 mod gpu_info;
-mod ipc;
-mod preview;
-mod av1_level;
 mod hevc_level;
-pub mod render;
-mod vulkan_encode;
+mod ipc;
 mod multi_gpu;
 mod multi_gpu_schedule;
-pub mod vulkan_video;
-mod vulkan_readback;
+mod preview;
+pub mod render;
 mod task;
+mod vulkan_encode;
+mod vulkan_readback;
+pub mod vulkan_video;
 
 use anyhow::{bail, Context, Result};
-use common::{resolve_output_dir, ensure_dir, respack_dir, CONFIG_DIR, DATA_DIR};
+use common::{ensure_dir, resolve_output_dir, respack_dir, CONFIG_DIR, DATA_DIR};
 use fs4::tokio::AsyncFileExt;
-use gpu_info::get_msaa_sample_counts;
+use gpu_info::{get_msaa_sample_counts, get_vulkan_adapters};
 use macroquad::prelude::set_pc_assets_folder;
+use multi_gpu::{load_for_config_dir, parse_settings_json, save_for_config_dir, MultiGpuSettings};
 use prpr::{
     fs::{self, FileSystem},
     info::ChartInfo,
@@ -47,6 +48,8 @@ use tokio::{io::AsyncWriteExt, process::Command};
 
 static ASSET_PATH: OnceLock<PathBuf> = OnceLock::new();
 static LOCK_FILE: OnceLock<tokio::fs::File> = OnceLock::new();
+/// Serializes whole-object multi-GPU settings writes so overlapping invokes persist in invocation order.
+static MULTI_GPU_SETTINGS_WRITE_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 #[inline]
 async fn wrap_async<R>(f: impl Future<Output = Result<R>>) -> Result<R, InvokeError> {
@@ -72,7 +75,9 @@ pub async fn run() -> Result<()> {
     {
         if let Err(error) = rayon::ThreadPoolBuilder::new()
             .thread_name(|id| format!("rayon-global-{id}"))
-            .start_handler(|id| macroquad::miniquad::tracy::register_thread(&format!("rayon-global-{id}")))
+            .start_handler(|id| {
+                macroquad::miniquad::tracy::register_thread(&format!("rayon-global-{id}"))
+            })
             .build_global()
         {
             eprintln!("Tracy: global Rayon pool was already initialized: {error}");
@@ -108,7 +113,7 @@ pub async fn run() -> Result<()> {
             }
             //Some("cli") => {
             //    run_wrapped(cli::main()).await;
-           // }
+            // }
             cmd => {
                 eprintln!("Unknown subcommand: {cmd:?}");
                 std::process::exit(1);
@@ -144,6 +149,9 @@ pub async fn run() -> Result<()> {
             get_respacks,
             open_respack_folder,
             get_msaa_sample_counts,
+            get_multi_gpu_settings,
+            set_multi_gpu_settings,
+            get_vulkan_adapters,
             get_presets,
             add_preset,
             remove_preset,
@@ -245,7 +253,8 @@ fn chart_exists(path: PathBuf) -> bool {
 }
 #[tauri::command]
 fn show_folder(path: Option<String>) -> Result<(), InvokeError> {
-    let dir = resolve_output_dir(path.as_deref().map(Path::new)).map_err(InvokeError::from_anyhow)?;
+    let dir =
+        resolve_output_dir(path.as_deref().map(Path::new)).map_err(InvokeError::from_anyhow)?;
     open_dir(&dir).map_err(InvokeError::from_anyhow)
 }
 
@@ -379,7 +388,11 @@ async fn preview_chart(params: RenderParams) -> Result<(), InvokeError> {
     .await
 }
 #[tauri::command]
-async fn post_render(queue: State<'_, TaskQueue>, params: RenderParams, output_path: Option<String>) -> Result<(), InvokeError> {
+async fn post_render(
+    queue: State<'_, TaskQueue>,
+    params: RenderParams,
+    output_path: Option<String>,
+) -> Result<(), InvokeError> {
     wrap_async(async move {
         let output_path = output_path.map(PathBuf::from);
         queue.post(params, output_path).await?;
@@ -397,6 +410,34 @@ async fn get_tasks(queue: State<'_, TaskQueue>) -> Result<Vec<TaskView>, InvokeE
 async fn cancel_task(queue: State<'_, TaskQueue>, id: u32) -> Result<(), InvokeError> {
     queue.cancel(id).await;
     Ok(())
+}
+
+#[tauri::command]
+async fn get_multi_gpu_settings() -> Result<MultiGpuSettings, InvokeError> {
+    wrap_async(async move {
+        tokio::task::spawn_blocking(load_for_config_dir)
+            .await
+            .map_err(|e| anyhow::anyhow!("multi-GPU settings load task failed: {e}"))?
+    })
+    .await
+}
+
+/// Whole-object write. The payload is validated on the raw JSON value so arrays
+/// or partial maps (which serde's derived visitors would otherwise accept by
+/// filling fields from defaults) are rejected instead of resetting other fields.
+#[tauri::command]
+async fn set_multi_gpu_settings(
+    settings: serde_json::Value,
+) -> Result<MultiGpuSettings, InvokeError> {
+    wrap_async(async move {
+        let settings =
+            parse_settings_json(settings, true).context("invalid multi-GPU settings payload")?;
+        let _guard = MULTI_GPU_SETTINGS_WRITE_LOCK.lock().await;
+        tokio::task::spawn_blocking(move || save_for_config_dir(&settings))
+            .await
+            .map_err(|e| anyhow::anyhow!("multi-GPU settings save task failed: {e}"))?
+    })
+    .await
 }
 
 #[derive(Serialize)]
@@ -428,24 +469,31 @@ fn get_respacks() -> Result<Vec<RespackInfo>, InvokeError> {
 #[tauri::command]
 async fn batch_add_tasks(
     queue: State<'_, TaskQueue>,
-    tasks: Vec<(String, String, Option<String>)> // (path, preset_name, output_path)
+    tasks: Vec<(String, String, Option<String>)>, // (path, preset_name, output_path)
 ) -> Result<(), InvokeError> {
     wrap_async(async move {
         for (path, preset_name, output_path) in tasks {
-            let mut presets = get_presets().await.map_err(|e| anyhow::anyhow!("Failed to get presets: {:?}", e))?;
-            let config = presets.remove(&preset_name).unwrap_or_else(|| {
-                create_default_render_config()
-            });
+            let mut presets = get_presets()
+                .await
+                .map_err(|e| anyhow::anyhow!("Failed to get presets: {:?}", e))?;
+            let config = presets
+                .remove(&preset_name)
+                .unwrap_or_else(|| create_default_render_config());
             let params = RenderParams {
                 path: PathBuf::from(path),
                 config,
                 info: ChartInfo::default(),
+                multi_gpu_settings: MultiGpuSettings::default(),
             };
             let output_path = output_path.map(PathBuf::from);
-            queue.post(params, output_path).await.map_err(|e| anyhow::anyhow!("Failed to post task: {:?}", e))?;
+            queue
+                .post(params, output_path)
+                .await
+                .map_err(|e| anyhow::anyhow!("Failed to post task: {:?}", e))?;
         }
         Ok(())
-    }).await
+    })
+    .await
 }
 
 #[tauri::command]
@@ -468,7 +516,7 @@ async fn list_chart_files(path: PathBuf) -> Result<Vec<String>, InvokeError> {
         }
         Ok(files)
     })
-        .await
+    .await
 }
 
 pub fn create_default_render_config() -> RenderConfig {

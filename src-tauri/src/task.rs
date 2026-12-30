@@ -69,6 +69,24 @@ fn emit_render_progress(app: &AppHandle, progress: f64, fps: f64, estimate: f64)
     );
 }
 
+/// Load and sanitize the persisted multi-GPU settings without letting a broken
+/// or unreadable file fail a render. Blocking file I/O runs off the runtime
+/// worker; `macroquad::prelude::warn!` is used because the GUI process installs
+/// no `tracing` subscriber, which would drop the diagnostic.
+async fn load_multi_gpu_settings() -> crate::multi_gpu::MultiGpuSettings {
+    match tokio::task::spawn_blocking(crate::multi_gpu::load_for_config_dir).await {
+        Ok(Ok(settings)) => settings.sanitized(),
+        Ok(Err(e)) => {
+            macroquad::prelude::warn!("Multi-GPU settings unreadable; using defaults: {e:#}");
+            crate::multi_gpu::MultiGpuSettings::default()
+        }
+        Err(e) => {
+            macroquad::prelude::warn!("Multi-GPU settings load task failed; using defaults: {e}");
+            crate::multi_gpu::MultiGpuSettings::default()
+        }
+    }
+}
+
 pub struct Task {
     id: u32,
     name: String,
@@ -82,7 +100,11 @@ pub struct Task {
 }
 
 impl Task {
-    async fn new(id: u32, params: RenderParams, output_path: Option<PathBuf>) -> Result<Self> {
+    async fn new(id: u32, mut params: RenderParams, output_path: Option<PathBuf>) -> Result<Self> {
+        // Snapshot the global multi-GPU settings at enqueue time; later saves
+        // apply only to tasks posted afterwards. Settings are never allowed to
+        // fail a render: unreadable files fall back to defaults.
+        params.multi_gpu_settings = load_multi_gpu_settings().await;
         let chart_path = params.path.clone();
         let mut fs = tokio::task::spawn_blocking(move || fs::fs_from_file(&chart_path))
             .await
@@ -240,7 +262,11 @@ impl Task {
                             _ => 0,
                         }
                     };
-                    let rate = if prev_encoder_fps > 0 { prev_encoder_fps as f64 } else { last_fps.max(1) as f64 };
+                    let rate = if prev_encoder_fps > 0 {
+                        prev_encoder_fps as f64
+                    } else {
+                        last_fps.max(1) as f64
+                    };
                     let estimate = total.saturating_sub(frame_count).max(1) as f64 / rate;
 
                     *self.status.lock().await = TaskStatus::Rendering {

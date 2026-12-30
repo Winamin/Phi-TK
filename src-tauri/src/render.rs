@@ -222,6 +222,10 @@ pub struct RenderParams {
     pub path: PathBuf,
     pub info: ChartInfo,
     pub config: RenderConfig,
+    /// Host policy snapshot filled by `Task::new`; `serde(default)` keeps old
+    /// frontend payloads and direct `render` launches working.
+    #[serde(default)]
+    pub(crate) multi_gpu_settings: crate::multi_gpu::MultiGpuSettings,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -1159,7 +1163,17 @@ pub(crate) fn encoder_qp(config: &RenderConfig, width: u32, height: u32) -> u8 {
     crf.clamp(1.0, 51.0) as u8
 }
 
-const KEYFRAME_INTERVAL_SECS: u32 = 2;
+/// Pure, unit-testable GOP length in frames. Default 2.0 s reproduces today's
+/// `fps * 2` exactly for every integer fps >= 1.
+pub(crate) fn keyframe_interval_frames(fps: u32, interval_seconds: f64) -> u64 {
+    let seconds = if interval_seconds.is_finite() {
+        interval_seconds.clamp(1.0, 10.0).round()
+    } else {
+        crate::multi_gpu::DEFAULT_KEYFRAME_INTERVAL_SECONDS
+    };
+    (fps as u64).saturating_mul(seconds as u64).max(1)
+}
+
 /// Hardware H.264 encoders (NVENC, Vulkan Video, QSV/AMF/DX12) are capped at
 /// 4096x4096.  Larger output needs HEVC or AV1.
 pub(crate) const H264_MAX_EXTENT: u32 = 4096;
@@ -1189,6 +1203,7 @@ pub async fn main() -> Result<()> {
     let mut line = String::new();
     stdin.read_line(&mut line)?;
     let mut params: RenderParams = serde_json::from_str(line.trim())?;
+    params.multi_gpu_settings = params.multi_gpu_settings.sanitized();
     if params.config.fps == 0 {
         bail!("FPS must be greater than zero");
     }
@@ -1643,15 +1658,16 @@ pub async fn main() -> Result<()> {
         let bitrate = parse_bitrate_bps(&params.config.bitrate)
             .filter(|bps| bps.is_finite() && *bps >= 1.0 && *bps <= u64::MAX as f64)
             .context("Invalid Vulkan AV1 CBR bitrate")? as u64;
-        if !video_context.as_mut().unwrap().enable_av1_cbr(
-            bitrate,
+        let gop = keyframe_interval_frames(
             params.config.fps,
-            params
-                .config
-                .fps
-                .saturating_mul(KEYFRAME_INTERVAL_SECS)
-                .max(1),
-        ) {
+            params.multi_gpu_settings.keyframe_interval_seconds,
+        )
+        .min(u32::MAX as u64) as u32;
+        if !video_context
+            .as_mut()
+            .unwrap()
+            .enable_av1_cbr(bitrate, params.config.fps, gop)
+        {
             bail!("The Vulkan AV1 device does not support the requested CBR bitrate");
         }
     }
@@ -1759,6 +1775,11 @@ pub async fn main() -> Result<()> {
     const A: f64 = 1.0;
 
     let fps = params.config.fps;
+    // Shared GOP length in frames for the built-in Vulkan Video encoder.
+    // FFmpeg-backed single-GPU encoders keep their own default GOP; multi-GPU
+    // workers get the same effective interval via WorkerInit.
+    let keyframe_interval =
+        keyframe_interval_frames(fps, params.multi_gpu_settings.keyframe_interval_seconds);
     let out_frames = frame_count.saturating_sub(skip);
     send(IPCEvent::StartRender(out_frames));
 
@@ -2280,7 +2301,6 @@ pub async fn main() -> Result<()> {
     if dx.is_none() && matches!(ffmpeg_encoder, "libsvtav1" | "libaom-av1") {
         out_extra.push_str(" -pix_fmt yuv420p10le");
     }
-
     // Keep NVENC's internal queue deeper than ffmpeg's default of 4 so a
     // short stall in the pipe does not leave the encoder waiting for input.
     let nvenc_args = if encoder_kind == EncoderKind::Nvenc {
@@ -2360,7 +2380,6 @@ pub async fn main() -> Result<()> {
         drain_stderr_with_progress(proc.stderr.take().unwrap(), ffmpeg_frames.clone());
 
     let mut ffmpeg_stdin = Some(proc.stdin.take().unwrap());
-    let keyframe_interval = fps.saturating_mul(KEYFRAME_INTERVAL_SECS).max(1) as u64;
     let vulkan_transport_failed = std::sync::Arc::new(AtomicBool::new(false));
 
     let (mut vulkan_pipe, pipeline, writer, encoder_thread, mut nv12_pipe) = if let Some(context) =
@@ -2989,5 +3008,48 @@ mod tests {
         assert!(stderr.contains("timed out"));
         assert!(start.elapsed() < Duration::from_secs(10));
         Ok(())
+    }
+
+    #[test]
+    fn keyframe_interval_default_matches_legacy_fps_times_two() {
+        for fps in [1, 24, 25, 30, 60, 120, 240] {
+            assert_eq!(
+                keyframe_interval_frames(fps, 2.0),
+                (fps as u64 * 2).max(1),
+                "fps={fps}"
+            );
+        }
+    }
+
+    #[test]
+    fn keyframe_interval_clamps_and_rounds() {
+        let fps = 60;
+        assert_eq!(keyframe_interval_frames(fps, 1.0), fps as u64);
+        assert_eq!(keyframe_interval_frames(fps, 1.5), 2 * fps as u64);
+        assert_eq!(keyframe_interval_frames(fps, 2.49), 2 * fps as u64);
+        assert_eq!(keyframe_interval_frames(fps, 2.5), 3 * fps as u64);
+        assert_eq!(keyframe_interval_frames(fps, 10.0), 10 * fps as u64);
+        assert_eq!(keyframe_interval_frames(fps, 0.0), fps as u64);
+        assert_eq!(keyframe_interval_frames(fps, -3.0), fps as u64);
+        assert_eq!(keyframe_interval_frames(fps, 11.0), 10 * fps as u64);
+        assert_eq!(keyframe_interval_frames(fps, 1e9), 10 * fps as u64);
+        assert_eq!(keyframe_interval_frames(fps, f64::NAN), 2 * fps as u64);
+        assert_eq!(keyframe_interval_frames(fps, f64::INFINITY), 2 * fps as u64);
+        assert_eq!(
+            keyframe_interval_frames(fps, f64::NEG_INFINITY),
+            2 * fps as u64
+        );
+        assert_eq!(
+            keyframe_interval_frames(u32::MAX, 10.0),
+            u32::MAX as u64 * 10
+        );
+        assert_eq!(keyframe_interval_frames(0, 2.0), 1);
+    }
+
+    #[test]
+    fn keyframe_interval_gop_fits_u32_for_max_fps() {
+        let gop = keyframe_interval_frames(u32::MAX, 10.0).min(u32::MAX as u64) as u32;
+        assert_eq!(gop, u32::MAX);
+        assert!(gop > 0);
     }
 }

@@ -139,7 +139,11 @@ impl VideoContext {
         }
         unsafe { initialize_sources(&device, queue, command_pool, &sources) }?;
         let copy_semaphores = (0..sources.len())
-            .map(|_| unsafe { device.create_semaphore(&vk::SemaphoreCreateInfo::default(), None).ok() })
+            .map(|_| unsafe {
+                device
+                    .create_semaphore(&vk::SemaphoreCreateInfo::default(), None)
+                    .ok()
+            })
             .collect::<Option<Vec<_>>>()?;
         Some(Self {
             device,

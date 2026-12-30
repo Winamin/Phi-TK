@@ -25,7 +25,7 @@
 - **开箱即用的渲染向导** — 选谱面 → 配置谱面 → 调渲染参数 → 导出，四步一条线走完
 - **Vulkan 1.3 API** — 更高的性能上限与更快的渲染速度
 - **硬件加速编码** — Windows 上自动探测 NVENC / AMF；另带内置 Vulkan 编码器（支持 AV1），都不可用时回落到 FFmpeg，编码器、分辨率、帧率、码率、采样数（MSAA）与 FXAA 均可在界面调整
-- **多卡渲染（实验性）** — 在任意 N 张支持 Vulkan H.264 编码的显卡上并行编码单个谱面，架构设计见 [docs/multi-gpu.md](docs/multi-gpu.md)
+- **多卡渲染（实验性）** — 在任意 N 张支持 Vulkan H.264 或 HEVC 编码的显卡上并行编码单个谱面；可在“设置 → 多卡渲染”中排除显卡、指定主卡、限制显卡数量并调整调度、关键帧间隔与预检超时，架构与设置说明见 [docs/multi-gpu.md](docs/multi-gpu.md)
 - **批量渲染** — 一次排入多个谱面共用同一套参数，用封面网格管理，渲染失败的卡片会灰化标出
 - **任务队列** — 每个任务带实时帧率、进度与剩余时间估计，支持取消，并能直接查看日志、定位输出文件
 - **RPE 支持** — 绑定 RPE 目录后可直接列出并渲染其中的谱面工程
@@ -98,7 +98,8 @@ Phi-TK/
 │   ├── BatchRenderView.vue    批量渲染
 │   ├── TasksView.vue          任务队列
 │   ├── RPEView.vue            RPE 谱面
-│   ├── Setting.vue            设置（输出路径、壁纸、主题）
+│   ├── Setting.vue            设置（输出路径、壁纸、主题、多卡渲染）
+│   ├── multiGpuSettings.ts    多卡渲染设置的读写、清洗与显卡选择逻辑
 │   ├── components/            通用组件（配置面板、日志窗、预览等）
 │   ├── styles/                SCSS：断点、动效曲线、交互状态层
 │   └── router/                路由
@@ -107,6 +108,7 @@ Phi-TK/
 │   ├── src/render.rs          渲染管线与 FFmpeg 封装
 │   ├── src/vulkan_*.rs        Vulkan 编码与回读
 │   ├── src/task.rs            任务队列
+│   ├── src/multi_gpu/         多卡并行渲染（设备策略、调度、协调器、worker，见 docs/multi-gpu.md）
 │   └── assets/                内置资源（字体、音效、respack）
 └── arts/                      文档图片
 ```

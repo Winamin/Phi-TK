@@ -43,12 +43,10 @@ impl Nv12Readback {
         let raw_device: u64 = unsafe { std::mem::transmute(context.device.handle()) };
         let raw_physical: u64 = unsafe { std::mem::transmute(context.physical_device) };
         let entry = unsafe { ash::Entry::load().ok()? };
-        let instance = unsafe {
-            ash::Instance::load(entry.static_fn(), vk::Instance::from_raw(raw_instance))
-        };
-        let device = unsafe {
-            ash::Device::load(instance.fp_v1_0(), vk::Device::from_raw(raw_device))
-        };
+        let instance =
+            unsafe { ash::Instance::load(entry.static_fn(), vk::Instance::from_raw(raw_instance)) };
+        let device =
+            unsafe { ash::Device::load(instance.fp_v1_0(), vk::Device::from_raw(raw_device)) };
         let physical_device = vk::PhysicalDevice::from_raw(raw_physical);
         let memory_properties =
             unsafe { instance.get_physical_device_memory_properties(physical_device) };
@@ -68,9 +66,7 @@ impl Nv12Readback {
                 .array_layers(1)
                 .samples(vk::SampleCountFlags::TYPE_1)
                 .tiling(vk::ImageTiling::OPTIMAL)
-                .usage(
-                    vk::ImageUsageFlags::TRANSFER_SRC | vk::ImageUsageFlags::TRANSFER_DST,
-                )
+                .usage(vk::ImageUsageFlags::TRANSFER_SRC | vk::ImageUsageFlags::TRANSFER_DST)
                 .sharing_mode(vk::SharingMode::EXCLUSIVE)
                 .initial_layout(vk::ImageLayout::UNDEFINED);
             let image = unsafe { device.create_image(&image_info, None).ok()? };
@@ -247,10 +243,7 @@ impl Nv12Readback {
     /// Mapped staging addresses, for the writer thread.  They stay valid while
     /// this `Nv12Readback` is alive.
     pub fn writer_ptrs(&self) -> Vec<usize> {
-        self.slots
-            .iter()
-            .map(|slot| slot.mapped as usize)
-            .collect()
+        self.slots.iter().map(|slot| slot.mapped as usize).collect()
     }
 
     #[allow(dead_code)]

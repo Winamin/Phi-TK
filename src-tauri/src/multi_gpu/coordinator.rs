@@ -3,6 +3,7 @@ use super::{
     prepare::PreparedRender,
     progress::Progress,
     protocol::{segment_path, Event, Segment},
+    settings::MultiGpuSettings,
 };
 use crate::{multi_gpu_schedule::RenderSchedule, render::IPCEvent};
 use anyhow::{bail, ensure, Context, Result};
@@ -14,7 +15,15 @@ use std::{
 };
 
 const PRIMARY: usize = 0;
-const PREFLIGHT_TIMEOUT: Duration = Duration::from_secs(60);
+/// Default preflight timeout; `MultiGpuSettings::default()` reads this value.
+pub(super) const PREFLIGHT_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// Wait budget for every worker to finish its start-up probe, from the user's
+/// `preflightTimeoutSeconds`. Sanitized settings clamp it to 10..=600 s; the
+/// `.max(1)` floor keeps a hand-built value usable.
+fn preflight_timeout(settings: &MultiGpuSettings) -> Duration {
+    Duration::from_secs(settings.preflight_timeout_seconds.max(1) as u64)
+}
 
 /// Coordinates process lifetime, scheduling decisions and completed segments.
 /// Encoding and mux I/O run in their own modules/threads.
@@ -24,6 +33,7 @@ struct Coordinator {
     progress: Progress,
     ready: Vec<bool>,
     started: Instant,
+    preflight_timeout: Duration,
     progress_step: u64,
     next_progress_log: u64,
     progress_logged_at: Instant,
@@ -56,11 +66,13 @@ impl PreparedRender {
 impl Coordinator {
     fn new(prepared: PreparedRender) -> Self {
         let device_count = prepared.workers.len();
-        let schedule = RenderSchedule::new(
+        let schedule = RenderSchedule::new_with_settings(
             prepared.total,
             prepared.params.config.fps as u64,
             device_count,
+            prepared.schedule,
         );
+        let preflight_timeout = preflight_timeout(&prepared.params.multi_gpu_settings);
         let progress = Progress::new(prepared.total, prepared.device_names.clone());
         let progress_step = (prepared.total / 10).max(1);
         Self {
@@ -69,6 +81,7 @@ impl Coordinator {
             progress,
             ready: vec![false; device_count],
             started: Instant::now(),
+            preflight_timeout,
             progress_step,
             next_progress_log: progress_step,
             progress_logged_at: Instant::now(),
@@ -85,13 +98,15 @@ impl Coordinator {
             self.prepared.workers.len()
         );
         crate::ipc::client::send(IPCEvent::StartRender(self.prepared.total));
-        self.progress.publish(&self.prepared.workers, &self.schedule);
+        self.progress
+            .publish(&self.prepared.workers, &self.schedule);
         while !self.progress.is_complete() {
             self.receive_event()?;
             self.check_workers()?;
             self.settle_auxiliaries();
             self.assign_idle()?;
-            self.progress.publish(&self.prepared.workers, &self.schedule);
+            self.progress
+                .publish(&self.prepared.workers, &self.schedule);
             mux.pump(self.schedule.mux_ready, &self.progress.jobs, finish_audio)?;
             self.log_progress();
         }
@@ -223,7 +238,7 @@ impl Coordinator {
 
     fn check_workers(&mut self) -> Result<()> {
         ensure!(
-            self.ready.iter().all(|r| *r) || self.started.elapsed() < PREFLIGHT_TIMEOUT,
+            self.ready.iter().all(|r| *r) || self.started.elapsed() < self.preflight_timeout,
             "GPU encode/decode test timed out"
         );
         self.prepared.workers[PRIMARY]
@@ -378,5 +393,39 @@ impl Coordinator {
                 warn!("Multi-GPU worker {}: {}", index, tail);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn preflight_timeout_follows_settings_with_60s_default() {
+        let defaults = MultiGpuSettings::default();
+        assert_eq!(preflight_timeout(&defaults), Duration::from_secs(60));
+        assert_eq!(preflight_timeout(&defaults), PREFLIGHT_TIMEOUT);
+
+        let mut settings = MultiGpuSettings::default();
+        settings.preflight_timeout_seconds = 10;
+        assert_eq!(preflight_timeout(&settings), Duration::from_secs(10));
+        settings.preflight_timeout_seconds = 600;
+        assert_eq!(preflight_timeout(&settings), Duration::from_secs(600));
+
+        // Sanitized values clamp to the supported 10..=600 s range.
+        settings.preflight_timeout_seconds = 0;
+        assert_eq!(
+            preflight_timeout(&settings.clone().sanitized()),
+            Duration::from_secs(10)
+        );
+        settings.preflight_timeout_seconds = 9_999;
+        assert_eq!(
+            preflight_timeout(&settings.clone().sanitized()),
+            Duration::from_secs(600)
+        );
+
+        // A hand-built unsanitized value never yields a zero wait.
+        settings.preflight_timeout_seconds = 0;
+        assert_eq!(preflight_timeout(&settings), Duration::from_secs(1));
     }
 }

@@ -331,8 +331,7 @@ impl<'a> ConstructionGuard<'a> {
         self.bitstream_ptr = bitstream_ptr;
         self.bitstream_capacity = bitstream_capacity;
 
-        self.query_pool =
-            unsafe { create_encode_query_pool(self.device, query_profile) }?;
+        self.query_pool = unsafe { create_encode_query_pool(self.device, query_profile) }?;
 
         for _ in 0..async_slot_count {
             let Some((bitstream_buffer, bitstream_memory, bitstream_ptr)) = (unsafe {
@@ -513,8 +512,12 @@ pub(crate) const PROBE_FRAMES: u64 = 40;
 pub(crate) fn probe_color(frame: u64) -> [u8; 3] {
     // Repeated pictures exercise reference reuse; changes exercise residuals.
     const COLORS: [[u8; 3]; 6] = [
-        [255, 0, 0], [0, 255, 0], [0, 0, 255],
-        [255, 255, 255], [0, 0, 0], [0, 255, 255],
+        [255, 0, 0],
+        [0, 255, 0],
+        [0, 0, 255],
+        [255, 255, 255],
+        [0, 0, 0],
+        [0, 255, 255],
     ];
     COLORS[(frame / 4 % COLORS.len() as u64) as usize]
 }
@@ -530,7 +533,10 @@ pub(crate) fn verify_probe(
     codec: VulkanVideoCodec,
 ) -> anyhow::Result<()> {
     use anyhow::{ensure, Context};
-    use std::{process::Stdio, time::{Duration, Instant}};
+    use std::{
+        process::Stdio,
+        time::{Duration, Instant},
+    };
     let input_format = match codec {
         VulkanVideoCodec::H264 => "h264",
         VulkanVideoCodec::H265 => "hevc",
@@ -539,30 +545,59 @@ pub(crate) fn verify_probe(
     let pixels = tempfile::NamedTempFile::new()?;
     let errors = tempfile::NamedTempFile::new()?;
     let mut child = crate::render::cmd_hidden(ffmpeg)
-        .args(["-v", "error", "-xerror", "-err_detect", "explode", "-f", input_format, "-r"])
-        .arg(fps.to_string()).arg("-i").arg(input)
-        .arg("-vf").arg(format!("crop={width}:{height}:0:0,scale=2:2:flags=area"))
+        .args([
+            "-v",
+            "error",
+            "-xerror",
+            "-err_detect",
+            "explode",
+            "-f",
+            input_format,
+            "-r",
+        ])
+        .arg(fps.to_string())
+        .arg("-i")
+        .arg(input)
+        .arg("-vf")
+        .arg(format!("crop={width}:{height}:0:0,scale=2:2:flags=area"))
         .args(["-pix_fmt", "rgb24", "-f", "rawvideo", "pipe:1"])
-        .stdin(Stdio::null()).stdout(Stdio::from(pixels.reopen()?))
-        .stderr(Stdio::from(errors.reopen()?)).spawn().context("start Vulkan probe decoder")?;
+        .stdin(Stdio::null())
+        .stdout(Stdio::from(pixels.reopen()?))
+        .stderr(Stdio::from(errors.reopen()?))
+        .spawn()
+        .context("start Vulkan probe decoder")?;
     let deadline = Instant::now() + Duration::from_secs(15);
     let status = loop {
-        if let Some(status) = child.try_wait()? { break status; }
+        if let Some(status) = child.try_wait()? {
+            break status;
+        }
         if Instant::now() >= deadline {
-            let _ = child.kill(); let _ = child.wait();
+            let _ = child.kill();
+            let _ = child.wait();
             anyhow::bail!("Vulkan probe decoder timed out");
         }
         std::thread::sleep(Duration::from_millis(20));
     };
-    ensure!(status.success(), "Vulkan bitstream decode test failed: {}", std::fs::read_to_string(errors.path())?);
+    ensure!(
+        status.success(),
+        "Vulkan bitstream decode test failed: {}",
+        std::fs::read_to_string(errors.path())?
+    );
     let pixels = std::fs::read(pixels.path())?;
-    ensure!(pixels.len() == PROBE_FRAMES as usize * 12,
-        "Vulkan probe frame count mismatch: {} decoded bytes", pixels.len());
+    ensure!(
+        pixels.len() == PROBE_FRAMES as usize * 12,
+        "Vulkan probe frame count mismatch: {} decoded bytes",
+        pixels.len()
+    );
     for (frame, colors) in pixels.chunks_exact(12).enumerate() {
         let expected = probe_color(frame as u64);
-        ensure!(colors.chunks_exact(3).all(|pixel| pixel.iter().zip(expected)
-            .all(|(&actual, expected)| actual.abs_diff(expected) <= 32)),
-            "Vulkan probe color mismatch in frame {frame}: {colors:?}, expected {expected:?}");
+        ensure!(
+            colors.chunks_exact(3).all(|pixel| pixel
+                .iter()
+                .zip(expected)
+                .all(|(&actual, expected)| actual.abs_diff(expected) <= 32)),
+            "Vulkan probe color mismatch in frame {frame}: {colors:?}, expected {expected:?}"
+        );
     }
     Ok(())
 }
@@ -740,21 +775,17 @@ impl HevcParamSets {
         sao_enabled: bool,
         transform_skip: bool,
     ) -> Self {
-        let mut ptl: Box<StdVideoH265ProfileTierLevel> =
-            Box::new(unsafe { std::mem::zeroed() });
+        let mut ptl: Box<StdVideoH265ProfileTierLevel> = Box::new(unsafe { std::mem::zeroed() });
         ptl.flags.set_general_progressive_source_flag(1);
         ptl.flags.set_general_frame_only_constraint_flag(1);
         ptl.general_profile_idc = StdVideoH265ProfileIdc_STD_VIDEO_H265_PROFILE_IDC_MAIN;
         ptl.general_level_idc = level_idc;
 
-        let mut dpbm: Box<StdVideoH265DecPicBufMgr> =
-            Box::new(unsafe { std::mem::zeroed() });
+        let mut dpbm: Box<StdVideoH265DecPicBufMgr> = Box::new(unsafe { std::mem::zeroed() });
         dpbm.max_dec_pic_buffering_minus1[0] = 1;
 
-        let rps: Box<StdVideoH265ShortTermRefPicSet> =
-            Box::new(unsafe { std::mem::zeroed() });
-        let ltr: Box<StdVideoH265LongTermRefPicsSps> =
-            Box::new(unsafe { std::mem::zeroed() });
+        let rps: Box<StdVideoH265ShortTermRefPicSet> = Box::new(unsafe { std::mem::zeroed() });
+        let ltr: Box<StdVideoH265LongTermRefPicsSps> = Box::new(unsafe { std::mem::zeroed() });
 
         let mut vui: Box<StdVideoH265SequenceParameterSetVui> =
             Box::new(unsafe { std::mem::zeroed() });
@@ -762,8 +793,7 @@ impl HevcParamSets {
         vui.flags.set_video_signal_type_present_flag(1);
         vui.flags.set_colour_description_present_flag(1);
         vui.flags.set_chroma_loc_info_present_flag(1);
-        vui.aspect_ratio_idc =
-            StdVideoH265AspectRatioIdc_STD_VIDEO_H265_ASPECT_RATIO_IDC_SQUARE;
+        vui.aspect_ratio_idc = StdVideoH265AspectRatioIdc_STD_VIDEO_H265_ASPECT_RATIO_IDC_SQUARE;
         vui.video_format = 5;
         // Limited-range BT.709, matching the YUV conversion in `render.rs`
         // (`yuv_shader`) and the ffmpeg rawvideo path.
@@ -780,8 +810,7 @@ impl HevcParamSets {
         sps.flags
             .set_sample_adaptive_offset_enabled_flag(sao_enabled as u32);
         sps.flags.set_vui_parameters_present_flag(1);
-        sps.chroma_format_idc =
-            StdVideoH265ChromaFormatIdc_STD_VIDEO_H265_CHROMA_FORMAT_IDC_420;
+        sps.chroma_format_idc = StdVideoH265ChromaFormatIdc_STD_VIDEO_H265_CHROMA_FORMAT_IDC_420;
         sps.pic_width_in_luma_samples = coded_w;
         sps.pic_height_in_luma_samples = coded_h;
         sps.log2_max_pic_order_cnt_lsb_minus4 = 8;
@@ -811,7 +840,8 @@ impl HevcParamSets {
 
         let mut pps: StdVideoH265PictureParameterSet = unsafe { std::mem::zeroed() };
         pps.flags.set_cabac_init_present_flag(1);
-        pps.flags.set_transform_skip_enabled_flag(transform_skip as u32);
+        pps.flags
+            .set_transform_skip_enabled_flag(transform_skip as u32);
         pps.flags.set_pps_loop_filter_across_slices_enabled_flag(1);
         pps.flags.set_deblocking_filter_control_present_flag(1);
         pps.init_qp_minus26 = qp as i8 - 26;
@@ -908,7 +938,9 @@ impl VulkanVideoEncoder {
         let max_coded_w = caps.max_coded_extent.width;
         let max_coded_h = caps.max_coded_extent.height;
         let max_dpb = caps.max_dpb_slots;
-        let shared_dpb = !caps.flags.contains(vk::VideoCapabilityFlagsKHR::SEPARATE_REFERENCE_IMAGES);
+        let shared_dpb = !caps
+            .flags
+            .contains(vk::VideoCapabilityFlagsKHR::SEPARATE_REFERENCE_IMAGES);
         // Drop the pNext chain borrow so we can read h264_caps.
         let _ = caps;
 
@@ -1261,7 +1293,9 @@ impl VulkanVideoEncoder {
             (video_fns.get_physical_device_video_capabilities)(physical_device, &profile, &mut caps)
         };
         if res != vk::Result::SUCCESS {
-            eprintln!("[vulkan-encode] H.265 vkGetPhysicalDeviceVideoCapabilitiesKHR failed: {res:?}");
+            eprintln!(
+                "[vulkan-encode] H.265 vkGetPhysicalDeviceVideoCapabilitiesKHR failed: {res:?}"
+            );
             return None;
         }
 
@@ -1273,14 +1307,18 @@ impl VulkanVideoEncoder {
         let max_dpb = caps.max_dpb_slots;
         let max_active = caps.max_active_reference_pictures;
         let bitstream_align = caps.min_bitstream_buffer_size_alignment.max(1);
-        let shared_dpb = !caps.flags.contains(vk::VideoCapabilityFlagsKHR::SEPARATE_REFERENCE_IMAGES);
+        let shared_dpb = !caps
+            .flags
+            .contains(vk::VideoCapabilityFlagsKHR::SEPARATE_REFERENCE_IMAGES);
         let _ = caps;
 
         if !encode_caps
             .supported_encode_feedback_flags
             .contains(vk::VideoEncodeFeedbackFlagsKHR::BITSTREAM_BYTES_WRITTEN)
         {
-            eprintln!("[vulkan-encode] H.265: driver does not support bitstream bytes written feedback");
+            eprintln!(
+                "[vulkan-encode] H.265: driver does not support bitstream bytes written feedback"
+            );
             return None;
         }
         let granularity = encode_caps.encode_input_picture_granularity;
@@ -1416,8 +1454,8 @@ impl VulkanVideoEncoder {
         let conf_win_bottom = (coded_h - height) / 2;
         let sao_enabled = std_syntax
             .contains(vk::VideoEncodeH265StdFlagsKHR::SAMPLE_ADAPTIVE_OFFSET_ENABLED_FLAG_SET);
-        let transform_skip = std_syntax
-            .contains(vk::VideoEncodeH265StdFlagsKHR::TRANSFORM_SKIP_ENABLED_FLAG_SET);
+        let transform_skip =
+            std_syntax.contains(vk::VideoEncodeH265StdFlagsKHR::TRANSFORM_SKIP_ENABLED_FLAG_SET);
         let init_qp = qp.min(H265_MAX_QP);
         let param_sets = HevcParamSets::new(
             coded_w,
@@ -1439,12 +1477,11 @@ impl VulkanVideoEncoder {
             .std_vp_ss(std::slice::from_ref(vps))
             .std_sp_ss(std::slice::from_ref(sps))
             .std_pp_ss(std::slice::from_ref(pps));
-        let mut h265_params_create =
-            vk::VideoEncodeH265SessionParametersCreateInfoKHR::default()
-                .max_std_vps_count(1)
-                .max_std_sps_count(1)
-                .max_std_pps_count(1)
-                .parameters_add_info(&add_info);
+        let mut h265_params_create = vk::VideoEncodeH265SessionParametersCreateInfoKHR::default()
+            .max_std_vps_count(1)
+            .max_std_sps_count(1)
+            .max_std_pps_count(1)
+            .parameters_add_info(&add_info);
         let params_create = vk::VideoSessionParametersCreateInfoKHR::default()
             .video_session(video_session)
             .push_next(&mut h265_params_create);
@@ -1493,8 +1530,10 @@ impl VulkanVideoEncoder {
             .luma_bit_depth(vk::VideoComponentBitDepthFlagsKHR::TYPE_8)
             .chroma_bit_depth(vk::VideoComponentBitDepthFlagsKHR::TYPE_8)
             .push_next(&mut h265_profile_for_qp);
-        let bitstream_capacity =
-            align_up_u64(bitstream_capacity_for(coded_w, coded_h, false), bitstream_align);
+        let bitstream_capacity = align_up_u64(
+            bitstream_capacity_for(coded_w, coded_h, false),
+            bitstream_align,
+        );
         unsafe {
             guard.build_resources(
                 instance,
@@ -1571,13 +1610,19 @@ impl VulkanVideoEncoder {
     }
 
     pub(crate) fn enable_av1_cbr(&mut self, bitrate: u64, fps: u32, gop_size: u32) -> bool {
-        if self.codec != VulkanVideoCodec::AV1 || bitrate == 0
-            || bitrate > self.av1_cbr_max_bitrate || fps == 0 || gop_size == 0
+        if self.codec != VulkanVideoCodec::AV1
+            || bitrate == 0
+            || bitrate > self.av1_cbr_max_bitrate
+            || fps == 0
+            || gop_size == 0
         {
             return false;
         }
         self.av1_rate_control = Some(Av1RateControl {
-            bitrate, fps, gop_size, initialized: false,
+            bitrate,
+            fps,
+            gop_size,
+            initialized: false,
         });
         eprintln!("[vulkan-encode] AV1 native CBR: {bitrate} bps, {fps} fps, GOP {gop_size}");
         true
@@ -1902,8 +1947,7 @@ impl VulkanVideoEncoder {
         force_keyframe: bool,
         wait_semaphore: vk::Semaphore,
     ) -> Option<()> {
-        if self.poisoned || !matches!(self.codec, VulkanVideoCodec::H264 | VulkanVideoCodec::H265)
-        {
+        if self.poisoned || !matches!(self.codec, VulkanVideoCodec::H264 | VulkanVideoCodec::H265) {
             return None;
         }
         let slot_idx = self.async_slots.iter().position(|slot| !slot.in_flight)?;
@@ -1950,12 +1994,7 @@ impl VulkanVideoEncoder {
         let query_pool = self.async_slots[slot_idx].query_pool;
         let mut feedback = [0u32; 1];
         let qr = unsafe {
-            device.get_query_pool_results(
-                query_pool,
-                0,
-                &mut feedback,
-                vk::QueryResultFlags::WAIT,
-            )
+            device.get_query_pool_results(query_pool, 0, &mut feedback, vk::QueryResultFlags::WAIT)
         };
         if qr.is_err() {
             eprintln!("[vulkan-encode] async query pool result failed: {qr:?}");
@@ -1976,9 +2015,8 @@ impl VulkanVideoEncoder {
         let ptr = self.async_slots[slot_idx].bitstream_ptr;
         let frame_index = self.async_slots[slot_idx].frame_index;
         let source_slot = self.async_slots[slot_idx].source_slot;
-        let mut bitstream = Vec::with_capacity(
-            encoded_size + if is_idr { self.params_bytes.len() } else { 0 },
-        );
+        let mut bitstream =
+            Vec::with_capacity(encoded_size + if is_idr { self.params_bytes.len() } else { 0 });
         if is_idr {
             bitstream.extend_from_slice(&self.params_bytes);
         }
@@ -1987,10 +2025,8 @@ impl VulkanVideoEncoder {
         let cb = self.async_slots[slot_idx].command_buffer;
         if cb != vk::CommandBuffer::null() {
             unsafe {
-                let _ = device.reset_command_buffer(
-                    cb,
-                    vk::CommandBufferResetFlags::RELEASE_RESOURCES,
-                );
+                let _ =
+                    device.reset_command_buffer(cb, vk::CommandBufferResetFlags::RELEASE_RESOURCES);
             }
         }
         self.async_slots[slot_idx].in_flight = false;
@@ -2046,7 +2082,12 @@ impl VulkanVideoEncoder {
         let (cb, query_pool, dst_buffer, dst_capacity) = if let Some(slot_idx) = async_slot {
             let cb = self.begin_async_encode_cb(device, encode_cmd_pool, slot_idx)?;
             let slot = &self.async_slots[slot_idx];
-            (cb, slot.query_pool, slot.bitstream_buffer, slot.bitstream_capacity)
+            (
+                cb,
+                slot.query_pool,
+                slot.bitstream_buffer,
+                slot.bitstream_capacity,
+            )
         } else {
             let cb = self.begin_encode_cb(device, encode_cmd_pool)?;
             (
@@ -2062,28 +2103,46 @@ impl VulkanVideoEncoder {
         // visible to the next encode. Retire reads before reusing a DPB image,
         // and publish writes before reading it as the next frame's reference.
         let first_picture = self.idr_num == 0 && self.frame_num == 0;
-        let barriers: Vec<_> = self.dpb_slots.iter().map(|slot| {
-            vk::ImageMemoryBarrier::default()
-                .src_access_mask(if first_picture { vk::AccessFlags::empty() } else {
-                    vk::AccessFlags::MEMORY_READ | vk::AccessFlags::MEMORY_WRITE
-                })
-                .dst_access_mask(vk::AccessFlags::MEMORY_READ | vk::AccessFlags::MEMORY_WRITE)
-                .old_layout(if first_picture { vk::ImageLayout::UNDEFINED } else {
-                    vk::ImageLayout::VIDEO_ENCODE_DPB_KHR
-                })
-                .new_layout(vk::ImageLayout::VIDEO_ENCODE_DPB_KHR)
-                .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
-                .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
-                .image(slot.image)
-                .subresource_range(vk::ImageSubresourceRange {
-                    aspect_mask: vk::ImageAspectFlags::COLOR,
-                    base_mip_level: 0, level_count: 1, base_array_layer: slot.layer, layer_count: 1,
-                })
-        }).collect();
-        unsafe { device.cmd_pipeline_barrier(
-            cb, vk::PipelineStageFlags::ALL_COMMANDS, vk::PipelineStageFlags::ALL_COMMANDS,
-            vk::DependencyFlags::empty(), &[], &[], &barriers,
-        ) };
+        let barriers: Vec<_> = self
+            .dpb_slots
+            .iter()
+            .map(|slot| {
+                vk::ImageMemoryBarrier::default()
+                    .src_access_mask(if first_picture {
+                        vk::AccessFlags::empty()
+                    } else {
+                        vk::AccessFlags::MEMORY_READ | vk::AccessFlags::MEMORY_WRITE
+                    })
+                    .dst_access_mask(vk::AccessFlags::MEMORY_READ | vk::AccessFlags::MEMORY_WRITE)
+                    .old_layout(if first_picture {
+                        vk::ImageLayout::UNDEFINED
+                    } else {
+                        vk::ImageLayout::VIDEO_ENCODE_DPB_KHR
+                    })
+                    .new_layout(vk::ImageLayout::VIDEO_ENCODE_DPB_KHR)
+                    .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                    .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                    .image(slot.image)
+                    .subresource_range(vk::ImageSubresourceRange {
+                        aspect_mask: vk::ImageAspectFlags::COLOR,
+                        base_mip_level: 0,
+                        level_count: 1,
+                        base_array_layer: slot.layer,
+                        layer_count: 1,
+                    })
+            })
+            .collect();
+        unsafe {
+            device.cmd_pipeline_barrier(
+                cb,
+                vk::PipelineStageFlags::ALL_COMMANDS,
+                vk::PipelineStageFlags::ALL_COMMANDS,
+                vk::DependencyFlags::empty(),
+                &[],
+                &[],
+                &barriers,
+            )
+        };
         let setup_dpb_idx = self.cur_dpb_idx;
         let ref_dpb_idx = 1 - self.cur_dpb_idx;
 
@@ -2132,9 +2191,15 @@ impl VulkanVideoEncoder {
         // Bind the reconstruction resource without claiming it already holds
         // the picture that this command is about to encode.
         let mut begin_setup_slot = vk::VideoReferenceSlotInfoKHR::default()
-            .slot_index(-1).picture_resource(&setup_picture_resource);
+            .slot_index(-1)
+            .picture_resource(&setup_picture_resource);
         if self.codec == VulkanVideoCodec::H265 {
-            unsafe { push_next_raw(&mut begin_setup_slot, &mut setup_dpb_info as *mut RawDpbSlotInfo) };
+            unsafe {
+                push_next_raw(
+                    &mut begin_setup_slot,
+                    &mut setup_dpb_info as *mut RawDpbSlotInfo,
+                )
+            };
         }
 
         // Reference slot for the previous frame (P-frame reference).
@@ -2143,8 +2208,7 @@ impl VulkanVideoEncoder {
         } else {
             Some(match self.codec {
                 VulkanVideoCodec::H264 => {
-                    let mut info: StdVideoEncodeH264ReferenceInfo =
-                        unsafe { std::mem::zeroed() };
+                    let mut info: StdVideoEncodeH264ReferenceInfo = unsafe { std::mem::zeroed() };
                     info.FrameNum = prev_frame_num;
                     info.PicOrderCnt = prev_poc;
                     info.primary_pic_type = if self.frame_num == 1 {
@@ -2155,8 +2219,7 @@ impl VulkanVideoEncoder {
                     H26xRefInfo::H264(info)
                 }
                 VulkanVideoCodec::H265 => {
-                    let mut info: StdVideoEncodeH265ReferenceInfo =
-                        unsafe { std::mem::zeroed() };
+                    let mut info: StdVideoEncodeH265ReferenceInfo = unsafe { std::mem::zeroed() };
                     info.pic_type = if self.frame_num == 1 {
                         StdVideoH265PictureType_STD_VIDEO_H265_PICTURE_TYPE_IDR
                     } else {
@@ -2250,8 +2313,7 @@ impl VulkanVideoEncoder {
                     ref_lists.RefPicList0[0] = ref_dpb_idx as u8;
                 }
 
-                let mut std_pic_info: StdVideoEncodeH264PictureInfo =
-                    unsafe { std::mem::zeroed() };
+                let mut std_pic_info: StdVideoEncodeH264PictureInfo = unsafe { std::mem::zeroed() };
                 std_pic_info.flags = pic_flags;
                 std_pic_info.seq_parameter_set_id = 0;
                 std_pic_info.pic_parameter_set_id = 0;
@@ -2265,15 +2327,13 @@ impl VulkanVideoEncoder {
                 std_pic_info.PicOrderCnt = poc;
                 std_pic_info.pRefLists = if is_idr { ptr::null() } else { &ref_lists };
 
-                let mut slice_hdr: StdVideoEncodeH264SliceHeader =
-                    unsafe { std::mem::zeroed() };
+                let mut slice_hdr: StdVideoEncodeH264SliceHeader = unsafe { std::mem::zeroed() };
                 slice_hdr.slice_type = if is_idr {
                     StdVideoH264SliceType_STD_VIDEO_H264_SLICE_TYPE_I
                 } else {
                     StdVideoH264SliceType_STD_VIDEO_H264_SLICE_TYPE_P
                 };
-                slice_hdr.cabac_init_idc =
-                    StdVideoH264CabacInitIdc_STD_VIDEO_H264_CABAC_INIT_IDC_0;
+                slice_hdr.cabac_init_idc = StdVideoH264CabacInitIdc_STD_VIDEO_H264_CABAC_INIT_IDC_0;
                 slice_hdr.disable_deblocking_filter_idc =
                     StdVideoH264DisableDeblockingFilterIdc_STD_VIDEO_H264_DISABLE_DEBLOCKING_FILTER_IDC_DISABLED;
 
@@ -2320,8 +2380,7 @@ impl VulkanVideoEncoder {
                     .constant_qp(qp as i32)
                     .std_slice_segment_header(&slice_hdr);
 
-                let mut rps: StdVideoH265ShortTermRefPicSet =
-                    unsafe { std::mem::zeroed() };
+                let mut rps: StdVideoH265ShortTermRefPicSet = unsafe { std::mem::zeroed() };
                 if !is_idr {
                     rps.num_negative_pics = 1;
                     rps.delta_poc_s0_minus1[0] = 0;
@@ -2344,8 +2403,7 @@ impl VulkanVideoEncoder {
                 pic_flags.set_no_output_of_prior_pics_flag(is_idr as u32);
                 pic_flags.set_short_term_ref_pic_set_sps_flag(0);
 
-                let mut std_pic_info: StdVideoEncodeH265PictureInfo =
-                    unsafe { std::mem::zeroed() };
+                let mut std_pic_info: StdVideoEncodeH265PictureInfo = unsafe { std::mem::zeroed() };
                 std_pic_info.flags = pic_flags;
                 std_pic_info.pic_type = if is_idr {
                     StdVideoH265PictureType_STD_VIDEO_H265_PICTURE_TYPE_IDR
@@ -2502,7 +2560,8 @@ impl VulkanVideoEncoder {
         let _ = caps;
 
         let max_level = av1_caps.max_level;
-        let av1_cbr_max_bitrate = if encode_caps.rate_control_modes
+        let av1_cbr_max_bitrate = if encode_caps
+            .rate_control_modes
             .contains(vk::VideoEncodeRateControlModeFlagsKHR::CBR)
         {
             encode_caps.max_bitrate
@@ -2876,7 +2935,10 @@ impl VulkanVideoEncoder {
         // Begin video coding scope
         // ---------------------------------------------------------------
         let rate = self.av1_rate_control.unwrap_or(Av1RateControl {
-            bitrate: 1, fps: 60, gop_size: 120, initialized: false,
+            bitrate: 1,
+            fps: 60,
+            gop_size: 120,
+            initialized: false,
         });
         let mut av1_control = VideoEncodeAV1RateControlInfoKHR {
             s_type: vk::StructureType::from_raw(1_000_513_006),
@@ -2890,17 +2952,23 @@ impl VulkanVideoEncoder {
         let mut av1_layer = VideoEncodeAV1RateControlLayerInfoKHR {
             s_type: vk::StructureType::from_raw(1_000_513_007),
             p_next: ptr::null(),
-            use_min_q_index: vk::FALSE, min_q_index: [0; 3],
-            use_max_q_index: vk::FALSE, max_q_index: [0; 3],
-            use_max_frame_size: vk::FALSE, max_frame_size: [0; 3],
+            use_min_q_index: vk::FALSE,
+            min_q_index: [0; 3],
+            use_max_q_index: vk::FALSE,
+            max_q_index: [0; 3],
+            use_max_frame_size: vk::FALSE,
+            max_frame_size: [0; 3],
         };
         let mut layers = [vk::VideoEncodeRateControlLayerInfoKHR::default()
-            .average_bitrate(rate.bitrate).max_bitrate(rate.bitrate)
-            .frame_rate_numerator(rate.fps).frame_rate_denominator(1)];
+            .average_bitrate(rate.bitrate)
+            .max_bitrate(rate.bitrate)
+            .frame_rate_numerator(rate.fps)
+            .frame_rate_denominator(1)];
         unsafe { push_next_raw(&mut layers[0], &mut av1_layer as *mut _) };
         let mut rate_control = vk::VideoEncodeRateControlInfoKHR::default()
             .rate_control_mode(vk::VideoEncodeRateControlModeFlagsKHR::CBR)
-            .layers(&layers).virtual_buffer_size_in_ms(2000)
+            .layers(&layers)
+            .virtual_buffer_size_in_ms(2000)
             .initial_virtual_buffer_size_in_ms(1000);
         unsafe { push_next_raw(&mut rate_control, &mut av1_control as *mut _) };
         let mut begin_coding = vk::VideoBeginCodingInfoKHR::default()
@@ -2911,14 +2979,18 @@ impl VulkanVideoEncoder {
         let mut gop_remaining = VideoEncodeAV1GopRemainingFrameInfoKHR {
             s_type: vk::StructureType::from_raw(1_000_513_010),
             p_next: ptr::null(),
-            use_gop_remaining_frames: if rate.initialized { vk::TRUE } else { vk::FALSE },
+            use_gop_remaining_frames: if rate.initialized {
+                vk::TRUE
+            } else {
+                vk::FALSE
+            },
             gop_remaining_intra: is_key as u32,
             gop_remaining_predictive: 0,
             gop_remaining_bipredictive: 0,
         };
         if let Some(control) = self.av1_rate_control {
-            gop_remaining.gop_remaining_predictive = control.gop_size
-                .saturating_sub(1 + self.frame_num);
+            gop_remaining.gop_remaining_predictive =
+                control.gop_size.saturating_sub(1 + self.frame_num);
             unsafe { push_next_raw(&mut begin_coding, &mut gop_remaining as *mut _) };
             if control.initialized {
                 unsafe { push_next_raw(&mut begin_coding, &mut rate_control as *mut _) };
@@ -2929,13 +3001,14 @@ impl VulkanVideoEncoder {
 
         if let Some(control) = &mut self.av1_rate_control {
             if !control.initialized {
-                let mut quality = vk::VideoEncodeQualityLevelInfoKHR::default()
-                    .quality_level(0);
+                let mut quality = vk::VideoEncodeQualityLevelInfoKHR::default().quality_level(0);
                 unsafe { push_next_raw(&mut quality, &mut rate_control as *mut _) };
                 let control_info = vk::VideoCodingControlInfoKHR::default()
-                    .flags(vk::VideoCodingControlFlagsKHR::RESET
-                        | vk::VideoCodingControlFlagsKHR::ENCODE_RATE_CONTROL
-                        | vk::VideoCodingControlFlagsKHR::ENCODE_QUALITY_LEVEL)
+                    .flags(
+                        vk::VideoCodingControlFlagsKHR::RESET
+                            | vk::VideoCodingControlFlagsKHR::ENCODE_RATE_CONTROL
+                            | vk::VideoCodingControlFlagsKHR::ENCODE_QUALITY_LEVEL,
+                    )
                     .push_next(&mut quality);
                 unsafe { (video_fns.cmd_control_video_coding)(cb, &control_info) };
                 control.initialized = true;
@@ -3061,7 +3134,11 @@ impl VulkanVideoEncoder {
             } else {
                 VK_VIDEO_ENCODE_AV1_RATE_CONTROL_GROUP_PREDICTIVE_KHR
             },
-            constant_q_index: if self.av1_rate_control.is_some() { 128 } else { self.qp as u32 },
+            constant_q_index: if self.av1_rate_control.is_some() {
+                128
+            } else {
+                self.qp as u32
+            },
             p_std_picture_info: &std_pic_info,
             reference_name_slot_indices,
             primary_reference_cdf_only: vk::FALSE,
@@ -3406,8 +3483,8 @@ fn h264_parameter_sets(
     w.u(1, 1); // deblocking_filter_control_present_flag
     w.u(1, 0); // constrained_intra_pred_flag
     w.u(1, 0); // redundant_pic_cnt_present_flag
-    // High-profile tail — present so transform_8x8_mode_flag can state what
-    // the hardware does at 4:4:4 (see the PPS flags in `try_new_h264`).
+               // High-profile tail — present so transform_8x8_mode_flag can state what
+               // the hardware does at 4:4:4 (see the PPS flags in `try_new_h264`).
     w.u(1, is_444 as u32); // transform_8x8_mode_flag
     w.u(1, 0); // pic_scaling_matrix_present_flag
     w.se(0); // second_chroma_qp_index_offset
@@ -3416,9 +3493,7 @@ fn h264_parameter_sets(
 }
 
 fn hevc_level_idc_value(level: StdVideoH265LevelIdc) -> u32 {
-    const LEVELS: [u32; 13] = [
-        30, 60, 63, 90, 93, 120, 123, 150, 153, 156, 180, 183, 186,
-    ];
+    const LEVELS: [u32; 13] = [30, 60, 63, 90, 93, 120, 123, 150, 153, 156, 180, 183, 186];
     LEVELS.get(level as usize).copied().unwrap_or(186)
 }
 
@@ -3537,9 +3612,7 @@ fn hevc_parameter_sets(
     write_hevc_ptl(&mut w, unsafe { &*sps.pProfileTierLevel });
     w.ue(sps.sps_seq_parameter_set_id as u32);
     w.ue(sps.chroma_format_idc);
-    if sps.chroma_format_idc
-        == StdVideoH265ChromaFormatIdc_STD_VIDEO_H265_CHROMA_FORMAT_IDC_444
-    {
+    if sps.chroma_format_idc == StdVideoH265ChromaFormatIdc_STD_VIDEO_H265_CHROMA_FORMAT_IDC_444 {
         w.u(1, sps.flags.separate_colour_plane_flag());
     }
     w.ue(sps.pic_width_in_luma_samples);
@@ -3591,7 +3664,10 @@ fn hevc_parameter_sets(
         w.ue(sps.num_long_term_ref_pics_sps as u32);
         let ltr = unsafe { &*sps.pLongTermRefPicsSps };
         for i in 0..sps.num_long_term_ref_pics_sps as usize {
-            w.u(sps.log2_max_pic_order_cnt_lsb_minus4 as u32 + 4, ltr.lt_ref_pic_poc_lsb_sps[i]);
+            w.u(
+                sps.log2_max_pic_order_cnt_lsb_minus4 as u32 + 4,
+                ltr.lt_ref_pic_poc_lsb_sps[i],
+            );
             w.u(1, (ltr.used_by_curr_pic_lt_sps_flag >> i) & 1);
         }
     }
@@ -3744,15 +3820,15 @@ fn av1_sequence_header_obu(
     w.put(1, 0); // enable_superres
     w.put(1, 1); // enable_cdef — the hardware codes cdef_idx symbols
     w.put(1, 0); // enable_restoration
-    // color_config(): 8-bit, with the same explicit colour description as
-    // NVENC. Two fields are conditional on the profile, and writing them
-    // anyway would shift every bit after them:
-    //  - `mono_chrome` is only coded for profiles other than High, which
-    //    fixes it at 0.
-    //  - `chroma_sample_position` is only coded when both subsampling flags
-    //    are set, i.e. for 4:2:0 alone.
-    // The subsampling flags themselves are never coded here: seq_profile
-    // determines them (0 -> 4:2:0, 1 -> 4:4:4).
+                 // color_config(): 8-bit, with the same explicit colour description as
+                 // NVENC. Two fields are conditional on the profile, and writing them
+                 // anyway would shift every bit after them:
+                 //  - `mono_chrome` is only coded for profiles other than High, which
+                 //    fixes it at 0.
+                 //  - `chroma_sample_position` is only coded when both subsampling flags
+                 //    are set, i.e. for 4:2:0 alone.
+                 // The subsampling flags themselves are never coded here: seq_profile
+                 // determines them (0 -> 4:2:0, 1 -> 4:4:4).
     w.put(1, 0); // high_bitdepth
     if !is_444 {
         w.put(1, 0); // mono_chrome
@@ -3918,15 +3994,32 @@ unsafe fn allocate_dpb_slots(
 ) -> Option<Vec<DpbSlot>> {
     let mut slots = Vec::with_capacity(2);
     for index in 0..2 {
-        let slot = unsafe { create_dpb_image(device, instance, physical_device,
-            width, height, video_queue_family, profile, format, if shared { 2 } else { 1 }) };
+        let slot = unsafe {
+            create_dpb_image(
+                device,
+                instance,
+                physical_device,
+                width,
+                height,
+                video_queue_family,
+                profile,
+                format,
+                if shared { 2 } else { 1 },
+            )
+        };
         let Some(slot) = slot else {
-            for slot in &slots { unsafe { destroy_dpb_slot(device, slot) }; }
+            for slot in &slots {
+                unsafe { destroy_dpb_slot(device, slot) };
+            }
             return None;
         };
         if shared {
-            let second = DpbSlot { image: slot.image, memory: slot.memory,
-                view: slot.view, layer: 1 };
+            let second = DpbSlot {
+                image: slot.image,
+                memory: slot.memory,
+                view: slot.view,
+                layer: 1,
+            };
             return Some(vec![slot, second]);
         }
         debug_assert_eq!(index, slots.len());
@@ -4052,7 +4145,8 @@ unsafe fn create_encode_query_pool(
     let mut qp_info = vk::QueryPoolCreateInfo::default()
         .query_type(vk::QueryType::VIDEO_ENCODE_FEEDBACK_KHR)
         .query_count(1);
-    qp_info.p_next = (&encode_feedback_info as *const vk::QueryPoolVideoEncodeFeedbackCreateInfoKHR<'_>).cast();
+    qp_info.p_next =
+        (&encode_feedback_info as *const vk::QueryPoolVideoEncodeFeedbackCreateInfoKHR<'_>).cast();
     match unsafe { device.create_query_pool(&qp_info, None) } {
         Ok(q) => Some(q),
         Err(e) => {
@@ -4130,7 +4224,11 @@ unsafe fn create_dpb_image(
 
     let view_info = vk::ImageViewCreateInfo::default()
         .image(image)
-        .view_type(if layers > 1 { vk::ImageViewType::TYPE_2D_ARRAY } else { vk::ImageViewType::TYPE_2D })
+        .view_type(if layers > 1 {
+            vk::ImageViewType::TYPE_2D_ARRAY
+        } else {
+            vk::ImageViewType::TYPE_2D
+        })
         .format(format)
         .subresource_range(vk::ImageSubresourceRange {
             aspect_mask: vk::ImageAspectFlags::COLOR,
@@ -4160,7 +4258,9 @@ unsafe fn create_dpb_image(
 
 /// Destroy a DPB slot (view, image, memory).
 unsafe fn destroy_dpb_slot(device: &ash::Device, slot: &DpbSlot) {
-    if slot.layer != 0 { return; }
+    if slot.layer != 0 {
+        return;
+    }
     unsafe {
         device.destroy_image_view(slot.view, None);
         device.destroy_image(slot.image, None);
@@ -4925,10 +5025,7 @@ mod tests {
             h264_vui.transfer_characteristics,
             BT709_TRANSFER_CHARACTERISTICS
         );
-        assert_eq!(
-            h264_vui.matrix_coefficients,
-            BT709_MATRIX_COEFFICIENTS
-        );
+        assert_eq!(h264_vui.matrix_coefficients, BT709_MATRIX_COEFFICIENTS);
 
         // AV1's colour fields are written from these numeric H.273 code
         // points; `av1_sequence_header_bit_budget_follows_the_profile` reads
@@ -5030,11 +5127,7 @@ mod tests {
                 AV1_TRANSFER_CHARACTERISTICS_BT709,
                 "transfer_characteristics"
             );
-            assert_eq!(
-                r.f(8),
-                AV1_MATRIX_COEFFICIENTS_BT709,
-                "matrix_coefficients"
-            );
+            assert_eq!(r.f(8), AV1_MATRIX_COEFFICIENTS_BT709, "matrix_coefficients");
             assert_eq!(r.f(1), 0, "color_range: studio swing");
             if !is_444 {
                 assert_eq!(r.f(2), 0, "chroma_sample_position, 4:2:0 only");
@@ -5088,16 +5181,16 @@ mod tests {
     }
 
     const GOLDEN_HEVC_VPS_SPS_PPS_1080P: &[u8] = &[
-        0, 0, 0, 1, 64, 1, 12, 1, 255, 255, 1, 96, 0, 0, 3, 0, 144, 0, 0, 3, 0, 0, 3, 0,
-        123, 172, 9, 0, 0, 0, 1, 66, 1, 1, 1, 96, 0, 0, 3, 0, 144, 0, 0, 3, 0, 0, 3, 0,
-        123, 160, 3, 192, 128, 17, 7, 203, 137, 173, 41, 8, 70, 140, 5, 168, 8, 8, 15, 1,
-        0, 0, 0, 1, 68, 1, 192, 245, 129, 153, 32,
+        0, 0, 0, 1, 64, 1, 12, 1, 255, 255, 1, 96, 0, 0, 3, 0, 144, 0, 0, 3, 0, 0, 3, 0, 123, 172,
+        9, 0, 0, 0, 1, 66, 1, 1, 1, 96, 0, 0, 3, 0, 144, 0, 0, 3, 0, 0, 3, 0, 123, 160, 3, 192,
+        128, 17, 7, 203, 137, 173, 41, 8, 70, 140, 5, 168, 8, 8, 15, 1, 0, 0, 0, 1, 68, 1, 192,
+        245, 129, 153, 32,
     ];
     const GOLDEN_HEVC_VPS_SPS_PPS_720P: &[u8] = &[
-        0, 0, 0, 1, 64, 1, 12, 1, 255, 255, 1, 96, 0, 0, 3, 0, 144, 0, 0, 3, 0, 0, 3, 0,
-        120, 172, 9, 0, 0, 0, 1, 66, 1, 1, 1, 96, 0, 0, 3, 0, 144, 0, 0, 3, 0, 0, 3, 0,
-        120, 160, 2, 128, 128, 45, 22, 38, 180, 164, 33, 26, 48, 22, 160, 32, 32, 60, 4, 0,
-        0, 0, 1, 68, 1, 192, 245, 129, 153, 32,
+        0, 0, 0, 1, 64, 1, 12, 1, 255, 255, 1, 96, 0, 0, 3, 0, 144, 0, 0, 3, 0, 0, 3, 0, 120, 172,
+        9, 0, 0, 0, 1, 66, 1, 1, 1, 96, 0, 0, 3, 0, 144, 0, 0, 3, 0, 0, 3, 0, 120, 160, 2, 128,
+        128, 45, 22, 38, 180, 164, 33, 26, 48, 22, 160, 32, 32, 60, 4, 0, 0, 0, 1, 68, 1, 192, 245,
+        129, 153, 32,
     ];
     const GOLDEN_SPS_PPS_720P: &[u8] = &[
         0, 0, 0, 1, 103, 100, 0, 40, 172, 180, 2, 128, 45, 211, 80, 16, 16, 16, 32, // SPS

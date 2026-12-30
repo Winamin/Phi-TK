@@ -95,8 +95,13 @@ pub async fn main() -> Result<()> {
     .await?;
     let mut is_fullscreen = false;
     let started = Instant::now();
-    let duration = std::env::var("PRPR_PREVIEW_SECONDS").ok().and_then(|it| it.parse::<f64>().ok());
-    let warmup = std::env::var("PRPR_PREVIEW_WARMUP").ok().and_then(|it| it.parse::<f64>().ok()).unwrap_or(5.0);
+    let duration = std::env::var("PRPR_PREVIEW_SECONDS")
+        .ok()
+        .and_then(|it| it.parse::<f64>().ok());
+    let warmup = std::env::var("PRPR_PREVIEW_WARMUP")
+        .ok()
+        .and_then(|it| it.parse::<f64>().ok())
+        .unwrap_or(5.0);
     let mut report_time = started;
     let mut frame_times = VecDeque::with_capacity(100);
     let mut frame_sum = 0.0;
@@ -108,7 +113,9 @@ pub async fn main() -> Result<()> {
         {
             let connected = tracy_client::Client::is_connected();
             if connected && !tracy_registered {
-                rayon::broadcast(|context| miniquad::tracy::register_thread(&format!("rayon-global-{}", context.index())));
+                rayon::broadcast(|context| {
+                    miniquad::tracy::register_thread(&format!("rayon-global-{}", context.index()))
+                });
                 tracy_registered = true;
             } else if !connected {
                 tracy_registered = false;
@@ -121,13 +128,17 @@ pub async fn main() -> Result<()> {
         }
         {
             #[cfg(feature = "tracy")]
-            let _span = miniquad::tracy::span_with_callstack(miniquad::tracy::span_location!("Preview::update"));
+            let _span = miniquad::tracy::span_with_callstack(miniquad::tracy::span_location!(
+                "Preview::update"
+            ));
             main.update()?;
         }
         let updated = Instant::now();
         {
             #[cfg(feature = "tracy")]
-            let _span = miniquad::tracy::span_with_callstack(miniquad::tracy::span_location!("Preview::render"));
+            let _span = miniquad::tracy::span_with_callstack(miniquad::tracy::span_location!(
+                "Preview::render"
+            ));
             main.render(&mut painter)?;
         }
         let rendered = Instant::now();
@@ -159,7 +170,13 @@ pub async fn main() -> Result<()> {
             let update = frame_times.iter().map(|it| it.0).sum::<f64>() / count;
             let render = frame_times.iter().map(|it| it.1).sum::<f64>() / count;
             let frame = frame_times.iter().map(|it| it.2).sum::<f64>() / count;
-            eprintln!("cpu_fps={:.1} | frame_fps={:.1} | update_us={:.1} | render_us={:.1}", count / frame_sum, 1.0 / frame, update * 1e6, render * 1e6);
+            eprintln!(
+                "cpu_fps={:.1} | frame_fps={:.1} | update_us={:.1} | render_us={:.1}",
+                count / frame_sum,
+                1.0 / frame,
+                update * 1e6,
+                render * 1e6
+            );
             report_time = now;
         }
         if duration.is_some_and(|it| elapsed >= warmup + it) {

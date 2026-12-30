@@ -91,7 +91,10 @@ impl Worker {
                     .nth(2)
                     .context("missing assets directory")?,
             )
-            .env("MINIQUAD_VULKAN_DEVICE_INDEX", init.device.index.to_string())
+            .env(
+                "MINIQUAD_VULKAN_DEVICE_INDEX",
+                init.device.index.to_string(),
+            )
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::from(log))

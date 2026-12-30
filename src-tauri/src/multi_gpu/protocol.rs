@@ -41,6 +41,13 @@ pub(super) struct WorkerInit {
     /// primary shares the already-validated single-GPU encoder path and only
     /// pays the preload cost.
     pub(super) run_probe: bool,
+    /// Effective GOP length in frames, computed once by `prepare()`; 0 (old JSON /
+    /// default) makes the worker fall back to `fps * 2`.
+    #[serde(default)]
+    pub(super) keyframe_interval_frames: u64,
+    /// Worker profiling switch from Settings; ORed with `PHITK_WORKER_PROFILE`.
+    #[serde(default)]
+    pub(super) profile: bool,
 }
 #[derive(Serialize, Deserialize)]
 pub(super) enum Request {
@@ -70,7 +77,11 @@ pub(super) fn emit(event: Event) {
     crate::ipc::client::send(event);
 }
 pub(super) fn codec_extension(codec: &str) -> &'static str {
-    if codec == "hevc" { "h265" } else { "h264" }
+    if codec == "hevc" {
+        "h265"
+    } else {
+        "h264"
+    }
 }
 pub(super) fn segment_path(directory: &Path, job: Segment, codec: &str) -> PathBuf {
     directory.join(format!(
@@ -79,4 +90,67 @@ pub(super) fn segment_path(directory: &Path, job: Segment, codec: &str) -> PathB
         job.end,
         codec_extension(codec)
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::render::RenderConfig;
+    use prpr::info::ChartInfo;
+
+    fn sample_init() -> WorkerInit {
+        WorkerInit {
+            params: RenderParams {
+                path: PathBuf::from("chart.json"),
+                info: ChartInfo::default(),
+                config: RenderConfig::default(),
+                multi_gpu_settings: Default::default(),
+            },
+            dimensions: (1280, 720),
+            skip: 0,
+            frames: 120,
+            device: RenderDevice {
+                index: 1,
+                name: "Test GPU".to_owned(),
+                vendor_id: 0x10de,
+                device_id: 0x2684,
+                api_version: 0,
+                integrated: false,
+                selected: false,
+                h264_encode: true,
+                hevc_encode: true,
+                av1_encode: false,
+            },
+            directory: PathBuf::from("segments"),
+            ffmpeg: "ffmpeg".to_owned(),
+            preload_scene: false,
+            run_probe: true,
+            keyframe_interval_frames: 180,
+            profile: true,
+        }
+    }
+
+    #[test]
+    fn worker_init_round_trips_settings_fields() {
+        let encoded = serde_json::to_string(&sample_init()).unwrap();
+        let decoded: WorkerInit = serde_json::from_str(&encoded).unwrap();
+        assert_eq!(decoded.keyframe_interval_frames, 180);
+        assert!(decoded.profile);
+        assert_eq!(decoded.dimensions, (1280, 720));
+        assert!(decoded.run_probe);
+    }
+
+    #[test]
+    fn worker_init_defaults_settings_fields_for_old_payloads() {
+        let mut value = serde_json::to_value(sample_init()).unwrap();
+        let object = value.as_object_mut().unwrap();
+        assert!(object.remove("keyframe_interval_frames").is_some());
+        assert!(object.remove("profile").is_some());
+        let decoded: WorkerInit = serde_json::from_value(value).unwrap();
+        assert_eq!(decoded.keyframe_interval_frames, 0);
+        assert!(!decoded.profile);
+        // Pre-existing fields still decode unchanged.
+        assert_eq!(decoded.frames, 120);
+        assert!(decoded.run_probe);
+    }
 }

@@ -34,6 +34,25 @@ const PRIME_SECONDS: f64 = 2.0;
 /// YUV target is double-buffered to match it.
 const RING_FRAMES: usize = 2;
 
+/// Effective GOP length in frames for worker segments. `prepare()` fills in
+/// the configured interval; 0 (old `WorkerInit` payloads or a field default)
+/// keeps the historical `fps * 2` behavior, and the result is never 0 so the
+/// segment-relative `(frame - begin) % interval` stays valid.
+fn worker_keyframe_interval(init_frames: u64, fps: u32) -> u64 {
+    if init_frames == 0 {
+        (fps as u64 * 2).max(1)
+    } else {
+        init_frames
+    }
+}
+
+/// Profiling is enabled when Settings turns it on or the legacy
+/// `PHITK_WORKER_PROFILE` environment variable is set (OR, never AND). Pure so
+/// both sources and their combination are unit-tested.
+fn worker_profiling(init_profile: bool, env_present: bool) -> bool {
+    init_profile || env_present
+}
+
 pub(crate) async fn worker_main() -> Result<()> {
     let result = worker_run().await;
     if let Err(error) = &result {
@@ -121,6 +140,10 @@ impl RenderWorker {
         }
         let encoder = EncoderPipeline::new(context)?;
         let font = FontArc::try_from_vec(load_file("font.ttf").await?)?;
+        let profiling = worker_profiling(
+            init.profile,
+            std::env::var_os("PHITK_WORKER_PROFILE").is_some(),
+        );
         let mut worker = Self {
             init,
             targets: Rc::new(targets),
@@ -131,7 +154,7 @@ impl RenderWorker {
             clock: Rc::new(RefCell::new(0.0)),
             scene: None,
             next_frame: 0,
-            profiling: std::env::var_os("PHITK_WORKER_PROFILE").is_some(),
+            profiling,
         };
         if worker.init.preload_scene {
             worker.reload_scene().await?;
@@ -182,7 +205,10 @@ impl RenderWorker {
         let encode_start = Instant::now();
         let mut heartbeat = Instant::now();
         let mut profile = FrameProfile::new(self.profiling);
-        let keyframe_interval = (self.init.params.config.fps as u64 * 2).max(1);
+        let keyframe_interval = worker_keyframe_interval(
+            self.init.keyframe_interval_frames,
+            self.init.params.config.fps,
+        );
         let fps = self.init.params.config.fps as f64;
         let (width, height) = self.init.dimensions;
         let scene = self.scene.as_mut().context("worker scene missing")?;
@@ -307,24 +333,11 @@ fn report_progress(heartbeat: &mut Instant, job: Segment, frames: u64, started: 
 
 /// Copy one frame's Y/UV targets into the NV12 source image and submit the
 /// offscreen graphics frame, signalling `signal` when the copy completes.
-fn copy_to_source(
-    yuv: &YuvTarget,
-    image: u64,
-    signal: u64,
-    width: u32,
-    height: u32,
-) -> Result<()> {
+fn copy_to_source(yuv: &YuvTarget, image: u64, signal: u64, width: u32, height: u32) -> Result<()> {
     let context = miniquad_context()
         .vulkan_context()
         .context("missing Vulkan context")?;
-    context.record_yuv_copy_to_image(
-        yuv.y_index,
-        yuv.uv_index,
-        image,
-        signal,
-        width,
-        height,
-    );
+    context.record_yuv_copy_to_image(yuv.y_index, yuv.uv_index, image, signal, width, height);
     context.finish_offscreen_frame();
     Ok(())
 }
@@ -479,5 +492,35 @@ impl FrameProfile {
         }
         let [update, render, yuv, copy, wait] = self.stages.map(|value| value.as_secs_f64());
         eprintln!("[worker-profile] frames={frames} total={:.3}s update={update:.3}s render={render:.3}s yuv={yuv:.3}s copy={copy:.3}s wait_slot={wait:.3}s", elapsed.as_secs_f64());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{worker_keyframe_interval, worker_profiling};
+
+    #[test]
+    fn keyframe_interval_falls_back_to_fps_times_two() {
+        assert_eq!(worker_keyframe_interval(0, 60), 120);
+        assert_eq!(worker_keyframe_interval(0, 24), 48);
+        assert_eq!(worker_keyframe_interval(0, 1), 2);
+        // Never 0, even for a degenerate fps, so the modulo stays valid.
+        assert_eq!(worker_keyframe_interval(0, 0), 1);
+    }
+
+    #[test]
+    fn keyframe_interval_prefers_prepared_value() {
+        assert_eq!(worker_keyframe_interval(1, 60), 1);
+        assert_eq!(worker_keyframe_interval(180, 60), 180);
+        assert_eq!(worker_keyframe_interval(600, 30), 600);
+    }
+
+    #[test]
+    fn profiling_is_settings_or_environment() {
+        // Off only when neither Settings nor the env var asks for it.
+        assert!(!worker_profiling(false, false));
+        assert!(worker_profiling(true, false));
+        assert!(worker_profiling(false, true));
+        assert!(worker_profiling(true, true));
     }
 }
