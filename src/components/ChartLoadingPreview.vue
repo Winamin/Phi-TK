@@ -430,7 +430,7 @@ defineExpose({ focusField, isEditing: computed(() => editingKey.value !== null) 
   display: block;
   width: 100%;
   height: 100%;
-  font-family: 'Ubuntu', system-ui, sans-serif;
+  font-family: 'HarmonyOS Sans', system-ui, sans-serif;
 }
 
 .preview-credit-label {
@@ -501,7 +501,7 @@ defineExpose({ focusField, isEditing: computed(() => editingKey.value !== null) 
   color: #fff;
   border: 1px solid currentColor;
   background-color: rgba(0, 0, 0, 0.6);
-  font-family: 'Ubuntu', system-ui, sans-serif;
+  font-family: 'HarmonyOS Sans', system-ui, sans-serif;
 }
 
 .preview-editor.is-dark {
@@ -532,7 +532,7 @@ defineExpose({ focusField, isEditing: computed(() => editingKey.value !== null) 
   position: absolute;
   left: 0;
   color: #fff;
-  font-family: 'Roboto', system-ui, sans-serif;
+  font-family: 'HarmonyOS Sans', system-ui, sans-serif;
   font-size: var(--mdui-typescale-body-medium-size);
   white-space: nowrap;
   opacity: 0;

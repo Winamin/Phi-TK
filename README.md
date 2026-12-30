@@ -144,6 +144,10 @@ Phi-TK/
 
 [GPL-3.0](LICENSE)。
 
+## 字体许可
+
+界面内嵌的 HarmonyOS Sans 字体（Regular / Medium / Bold）版权归 Huawei Device Co., Ltd. 所有（© 2021），依 [HarmonyOS Sans Fonts License Agreement](src/assets/fonts/LICENSE.txt) 随本软件原样分发，未作任何修改。
+
 ## 致谢
 
 渲染基于 [prpr](https://github.com/Winamin/Phi-TK-render-lib) 与 prpr-macroquad；界面使用 [mdui](https://www.mdui.org/) 的 Material Design 3 组件；外壳为 [Tauri](https://tauri.app/)，前端为 [Vue 3](https://vuejs.org/)。

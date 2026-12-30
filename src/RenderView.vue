@@ -1222,12 +1222,6 @@ function aspectText(width: string, height: string) {
 @use './styles/states' as st;
 @use './styles/motion' as mo;
 
-@font-face {
-  font-family: 'Ubuntu';
-  src: url('./assets/Ubuntu-Regular.ttf') format('truetype');
-  font-display: swap;
-}
-
 /* ============================================================
    RenderView — MD3 page architecture
 

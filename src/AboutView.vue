@@ -3,6 +3,7 @@ en:
   app: Phi TK
   license: Licensed by GPLv3
   source: View source code
+  font: 'Typeface: HarmonyOS Sans © 2021 Huawei Device Co., Ltd. (HarmonyOS Sans Fonts License Agreement)'
   footer:
     copyright: © 2025 Phi TK. All rights reserved.
 
@@ -10,6 +11,7 @@ zh-CN:
   app: Phi TK
   license: 基于 GPLv3 协议授权
   source: 查看源代码
+  font: 字体：HarmonyOS Sans © 2021 Huawei Device Co., Ltd.（HarmonyOS Sans Fonts License Agreement）
   footer:
     copyright: © 2025 Phi TK. 保留所有权利。
 </i18n>
@@ -109,6 +111,7 @@ onMounted(() => {
 
       <div class="about-footer">
         <p class="footer-copyright">{{ t('footer.copyright') }}</p>
+        <p class="footer-font">{{ t('font') }}</p>
       </div>
     </div>
   </div>
@@ -284,6 +287,14 @@ onMounted(() => {
   font-size: var(--mdui-typescale-body-small-size);
   color: rgb(var(--mdui-color-outline));
   margin: 0;
+  text-align: center;
+}
+
+.footer-font {
+  font-size: var(--mdui-typescale-label-small-size);
+  line-height: var(--mdui-typescale-label-small-line-height);
+  color: rgb(var(--mdui-color-outline));
+  margin: 6px 0 0 0;
   text-align: center;
 }
 
